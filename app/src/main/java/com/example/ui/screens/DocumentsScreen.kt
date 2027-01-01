@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.BankAccountCodec
 import com.example.data.NepalBanks
@@ -622,10 +623,20 @@ fun DocumentsScreen(
                                         .background(CrimsonSoft),
                                     contentAlignment = Alignment.Center
                                 ) {
+                                    val frontFile = remember(doc.frontImagePath) {
+                                        doc.frontImagePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+                                    }
                                     when {
-                                        !doc.frontImagePath.isNullOrBlank() && File(doc.frontImagePath).exists() -> {
+                                        frontFile != null -> {
+                                            val thumbRequest = remember(frontFile.path) {
+                                                ImageRequest.Builder(context)
+                                                    .data(frontFile)
+                                                    .size(192)
+                                                    .crossfade(false)
+                                                    .build()
+                                            }
                                             AsyncImage(
-                                                model = File(doc.frontImagePath),
+                                                model = thumbRequest,
                                                 contentDescription = primaryTitle,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()

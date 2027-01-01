@@ -31,8 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -72,43 +71,41 @@ fun LiquidGlassBackdrop(
         modifier = modifier
             .fillMaxSize()
             .background(PearlBackground)
-            .drawBehind {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFFFFFFFF),
-                            Color(0xFFFCF4F4),
-                            Color(0xFFF9F1F1)
-                        )
+            .drawWithCache {
+                val bgBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFFFFFFFF),
+                        Color(0xFFFCF4F4),
+                        Color(0xFFF9F1F1)
                     )
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x28D32F2F), Color.Transparent),
-                        center = Offset(size.width * 0.92f, size.height * 0.08f),
-                        radius = size.width * 0.65f
-                    ),
-                    radius = size.width * 0.65f,
-                    center = Offset(size.width * 0.92f, size.height * 0.08f)
+                val topOrbCenter = Offset(size.width * 0.92f, size.height * 0.08f)
+                val topOrbRadius = size.width * 0.65f
+                val topOrbBrush = Brush.radialGradient(
+                    colors = listOf(Color(0x28D32F2F), Color.Transparent),
+                    center = topOrbCenter,
+                    radius = topOrbRadius
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x18B71C1C), Color.Transparent),
-                        center = Offset(size.width * 0.06f, size.height * 0.72f),
-                        radius = size.width * 0.62f
-                    ),
-                    radius = size.width * 0.62f,
-                    center = Offset(size.width * 0.06f, size.height * 0.72f)
+                val botOrbCenter = Offset(size.width * 0.06f, size.height * 0.72f)
+                val botOrbRadius = size.width * 0.62f
+                val botOrbBrush = Brush.radialGradient(
+                    colors = listOf(Color(0x18B71C1C), Color.Transparent),
+                    center = botOrbCenter,
+                    radius = botOrbRadius
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFFFFFFFF), Color.Transparent),
-                        center = Offset(size.width * 0.3f, size.height * 0.2f),
-                        radius = size.width * 0.5f
-                    ),
-                    radius = size.width * 0.5f,
-                    center = Offset(size.width * 0.3f, size.height * 0.2f)
+                val lightOrbCenter = Offset(size.width * 0.3f, size.height * 0.2f)
+                val lightOrbRadius = size.width * 0.5f
+                val lightOrbBrush = Brush.radialGradient(
+                    colors = listOf(Color(0xFFFFFFFF), Color.Transparent),
+                    center = lightOrbCenter,
+                    radius = lightOrbRadius
                 )
+                onDrawBehind {
+                    drawRect(brush = bgBrush)
+                    drawCircle(brush = topOrbBrush, radius = topOrbRadius, center = topOrbCenter)
+                    drawCircle(brush = botOrbBrush, radius = botOrbRadius, center = botOrbCenter)
+                    drawCircle(brush = lightOrbBrush, radius = lightOrbRadius, center = lightOrbCenter)
+                }
             },
         content = content
     )
@@ -122,47 +119,36 @@ fun GlassCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(24.dp),
     containerColor: Color = GlassWhiteSurface,
-    elevation: Dp = 6.dp,
+    elevation: Dp = 2.dp,
     borderColor: Color = GlassBorderSubtle,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val specularBorder = Brush.linearGradient(
-        colors = listOf(
-            PureWhite.copy(alpha = 0.95f),
-            borderColor,
-            PureWhite.copy(alpha = 0.55f)
-        )
-    )
-    val baseModifier = modifier
-        .shadow(
-            elevation = elevation,
+    // Lightweight frosted surface avoids expensive per-frame RenderNode shadow/gradient recomputation in LazyColumn
+    val resolvedElevation = if (elevation > 3.dp) 2.dp else elevation
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            modifier = modifier,
             shape = shape,
-            ambientColor = CrimsonPrimary.copy(alpha = 0.12f),
-            spotColor = CrimsonPrimary.copy(alpha = 0.16f)
-        )
-        .clip(shape)
-        .background(
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    PureWhite.copy(alpha = 0.94f),
-                    containerColor
-                )
-            )
-        )
-        .border(width = 1.dp, brush = specularBorder, shape = shape)
-
-    val clickableModifier = if (onClick != null) {
-        baseModifier.clickable(onClick = onClick)
+            color = containerColor.copy(alpha = 0.96f),
+            shadowElevation = resolvedElevation,
+            border = BorderStroke(1.dp, borderColor)
+        ) {
+            Column(modifier = Modifier.padding(contentPadding), content = content)
+        }
     } else {
-        baseModifier
+        Surface(
+            modifier = modifier,
+            shape = shape,
+            color = containerColor.copy(alpha = 0.96f),
+            shadowElevation = resolvedElevation,
+            border = BorderStroke(1.dp, borderColor)
+        ) {
+            Column(modifier = Modifier.padding(contentPadding), content = content)
+        }
     }
-
-    Column(
-        modifier = clickableModifier.padding(contentPadding),
-        content = content
-    )
 }
 
 @Composable

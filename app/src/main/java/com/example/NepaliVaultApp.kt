@@ -1,6 +1,11 @@
 package com.example
 
 import android.app.Application
+import android.graphics.Bitmap
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.example.data.local.SecurityPreferences
 import com.example.data.local.VaultDatabase
 import com.example.data.repository.VaultRepository
@@ -11,7 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-class NepaliVaultApp : Application() {
+class NepaliVaultApp : Application(), ImageLoaderFactory {
 
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -22,14 +27,35 @@ class NepaliVaultApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        ReminderWorker.ensureChannels(this)
-        try {
-            ReminderWorker.schedulePeriodicChecks(this)
-        } catch (_: IllegalStateException) {
-            // WorkManager may not be auto-initialized in Robolectric unit test environments
-        }
-        applicationScope.launch {
+        // Run startup initialization off the main thread for fast, jank-free launch
+        applicationScope.launch(Dispatchers.IO) {
+            ReminderWorker.ensureChannels(this@NepaliVaultApp)
+            try {
+                ReminderWorker.schedulePeriodicChecks(this@NepaliVaultApp)
+            } catch (_: IllegalStateException) {
+                // WorkManager may not be auto-initialized in Robolectric unit test environments
+            }
             repository.ensureCategoriesSeeded()
         }
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.25)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("coil_image_cache"))
+                    .maxSizeBytes(50L * 1024 * 1024)
+                    .build()
+            }
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .allowHardware(true)
+            .crossfade(false)
+            .respectCacheHeaders(false)
+            .build()
     }
 }

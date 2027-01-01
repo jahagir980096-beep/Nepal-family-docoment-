@@ -10,15 +10,18 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.security.CryptoVault
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 private val Context.vaultDataStore: DataStore<Preferences> by preferencesDataStore(name = "nepali_vault_prefs")
 
 data class VaultSettingsState(
     val languageCode: String = "en",
     val isPinConfigured: Boolean = false,
+    val pinLength: Int = 0,
     val biometricEnabled: Boolean = false,
     val autoLockSeconds: Int = 60,
     val expiryNotificationsEnabled: Boolean = true,
@@ -26,6 +29,8 @@ data class VaultSettingsState(
     val autoBackupEnabled: Boolean = true,
     val lastBackupTimestamp: Long = 0L,
     val lastBackupChecksum: String = "",
+    val lastBackupPath: String = "",
+    val backupGmailAddress: String = "",
     val recoveryQuestionIndex: Int = 0,
     val githubRepoSlug: String = "",
     val useBsForBirthdays: Boolean = true,
@@ -39,6 +44,7 @@ class SecurityPreferences(private val context: Context) {
         val LANGUAGE = stringPreferencesKey("language_code")
         val PIN_HASH = stringPreferencesKey("pin_hash")
         val PIN_SALT = stringPreferencesKey("pin_salt")
+        val PIN_LENGTH = intPreferencesKey("pin_length")
         val RECOVERY_Q_INDEX = intPreferencesKey("recovery_q_index")
         val RECOVERY_HASH = stringPreferencesKey("recovery_hash")
         val RECOVERY_SALT = stringPreferencesKey("recovery_salt")
@@ -49,6 +55,8 @@ class SecurityPreferences(private val context: Context) {
         val AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")
         val LAST_BACKUP_TS = longPreferencesKey("last_backup_ts")
         val LAST_BACKUP_CHECKSUM = stringPreferencesKey("last_backup_checksum")
+        val LAST_BACKUP_PATH = stringPreferencesKey("last_backup_path")
+        val BACKUP_GMAIL_ADDRESS = stringPreferencesKey("backup_gmail_address")
         val GITHUB_REPO_SLUG = stringPreferencesKey("github_repo_slug")
         val USE_BS_FOR_BIRTHDAYS = booleanPreferencesKey("use_bs_for_birthdays")
         val SENT_NOTIF_LOG = stringPreferencesKey("sent_notif_log")
@@ -60,6 +68,7 @@ class SecurityPreferences(private val context: Context) {
         VaultSettingsState(
             languageCode = prefs[Keys.LANGUAGE] ?: "en",
             isPinConfigured = !prefs[Keys.PIN_HASH].isNullOrBlank() && !prefs[Keys.PIN_SALT].isNullOrBlank(),
+            pinLength = prefs[Keys.PIN_LENGTH] ?: 0,
             biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
             autoLockSeconds = prefs[Keys.AUTO_LOCK_SECONDS] ?: 60,
             expiryNotificationsEnabled = prefs[Keys.EXPIRY_NOTIF_ENABLED] ?: true,
@@ -67,6 +76,8 @@ class SecurityPreferences(private val context: Context) {
             autoBackupEnabled = prefs[Keys.AUTO_BACKUP_ENABLED] ?: true,
             lastBackupTimestamp = prefs[Keys.LAST_BACKUP_TS] ?: 0L,
             lastBackupChecksum = prefs[Keys.LAST_BACKUP_CHECKSUM] ?: "",
+            lastBackupPath = prefs[Keys.LAST_BACKUP_PATH] ?: "",
+            backupGmailAddress = prefs[Keys.BACKUP_GMAIL_ADDRESS] ?: "",
             recoveryQuestionIndex = prefs[Keys.RECOVERY_Q_INDEX] ?: 0,
             githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG] ?: "",
             useBsForBirthdays = prefs[Keys.USE_BS_FOR_BIRTHDAYS] ?: true,
@@ -86,18 +97,22 @@ class SecurityPreferences(private val context: Context) {
         recoveryQuestionIndex: Int,
         recoveryAnswer: String
     ) {
-        val pinSalt = CryptoVault.generateSalt()
-        val pinHash = CryptoVault.hashSecret(pin, pinSalt)
-        val normalized = recoveryAnswer.trim().lowercase()
-        val recSalt = CryptoVault.generateSalt()
-        val recHash = CryptoVault.hashSecret(normalized, recSalt)
+        val (pinSalt, pinHash, recSalt, recHash) = withContext(Dispatchers.Default) {
+            val ps = CryptoVault.generateSalt()
+            val ph = CryptoVault.hashSecret(pin, ps)
+            val normalized = recoveryAnswer.trim().lowercase()
+            val rs = CryptoVault.generateSalt()
+            val rh = CryptoVault.hashSecret(normalized, rs)
+            listOf(CryptoVault.encodeBase64(ps), ph, CryptoVault.encodeBase64(rs), rh)
+        }
         context.vaultDataStore.edit { prefs ->
             prefs[Keys.OWNER_NAME] = ownerName.trim()
             prefs[Keys.OWNER_CONTACT] = ownerContact.trim()
-            prefs[Keys.PIN_SALT] = CryptoVault.encodeBase64(pinSalt)
+            prefs[Keys.PIN_SALT] = pinSalt
             prefs[Keys.PIN_HASH] = pinHash
+            prefs[Keys.PIN_LENGTH] = pin.length
             prefs[Keys.RECOVERY_Q_INDEX] = recoveryQuestionIndex
-            prefs[Keys.RECOVERY_SALT] = CryptoVault.encodeBase64(recSalt)
+            prefs[Keys.RECOVERY_SALT] = recSalt
             prefs[Keys.RECOVERY_HASH] = recHash
         }
     }
@@ -110,18 +125,25 @@ class SecurityPreferences(private val context: Context) {
     }
 
     suspend fun savePin(pin: String, recoveryQuestionIndex: Int? = null, recoveryAnswer: String? = null) {
-        val pinSalt = CryptoVault.generateSalt()
-        val pinHash = CryptoVault.hashSecret(pin, pinSalt)
-        context.vaultDataStore.edit { prefs ->
-            prefs[Keys.PIN_SALT] = CryptoVault.encodeBase64(pinSalt)
-            prefs[Keys.PIN_HASH] = pinHash
-            if (recoveryQuestionIndex != null && !recoveryAnswer.isNullOrBlank()) {
+        val (pinSaltEncoded, pinHash, recData) = withContext(Dispatchers.Default) {
+            val ps = CryptoVault.generateSalt()
+            val ph = CryptoVault.hashSecret(pin, ps)
+            val rec = if (recoveryQuestionIndex != null && !recoveryAnswer.isNullOrBlank()) {
                 val normalized = recoveryAnswer.trim().lowercase()
-                val recSalt = CryptoVault.generateSalt()
-                val recHash = CryptoVault.hashSecret(normalized, recSalt)
-                prefs[Keys.RECOVERY_Q_INDEX] = recoveryQuestionIndex
-                prefs[Keys.RECOVERY_SALT] = CryptoVault.encodeBase64(recSalt)
-                prefs[Keys.RECOVERY_HASH] = recHash
+                val rs = CryptoVault.generateSalt()
+                val rh = CryptoVault.hashSecret(normalized, rs)
+                Triple(recoveryQuestionIndex, CryptoVault.encodeBase64(rs), rh)
+            } else null
+            Triple(CryptoVault.encodeBase64(ps), ph, rec)
+        }
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.PIN_SALT] = pinSaltEncoded
+            prefs[Keys.PIN_HASH] = pinHash
+            prefs[Keys.PIN_LENGTH] = pin.length
+            recData?.let { (qIdx, rSalt, rHash) ->
+                prefs[Keys.RECOVERY_Q_INDEX] = qIdx
+                prefs[Keys.RECOVERY_SALT] = rSalt
+                prefs[Keys.RECOVERY_HASH] = rHash
             }
         }
     }
@@ -130,14 +152,23 @@ class SecurityPreferences(private val context: Context) {
         val prefs = context.vaultDataStore.data.first()
         val salt = prefs[Keys.PIN_SALT] ?: return false
         val hash = prefs[Keys.PIN_HASH] ?: return false
-        return CryptoVault.verifySecret(pin, salt, hash)
+        val ok = withContext(Dispatchers.Default) {
+            CryptoVault.verifySecret(pin, salt, hash)
+        }
+        // Backfill pinLength for legacy accounts that didn't store it yet
+        if (ok && (prefs[Keys.PIN_LENGTH] ?: 0) == 0) {
+            context.vaultDataStore.edit { it[Keys.PIN_LENGTH] = pin.length }
+        }
+        return ok
     }
 
     suspend fun verifyRecoveryAnswer(answer: String): Boolean {
         val prefs = context.vaultDataStore.data.first()
         val salt = prefs[Keys.RECOVERY_SALT] ?: return false
         val hash = prefs[Keys.RECOVERY_HASH] ?: return false
-        return CryptoVault.verifySecret(answer.trim().lowercase(), salt, hash)
+        return withContext(Dispatchers.Default) {
+            CryptoVault.verifySecret(answer.trim().lowercase(), salt, hash)
+        }
     }
 
     suspend fun hasRecoveryConfigured(): Boolean {
@@ -165,11 +196,18 @@ class SecurityPreferences(private val context: Context) {
         context.vaultDataStore.edit { it[Keys.AUTO_BACKUP_ENABLED] = enabled }
     }
 
-    suspend fun setLastBackupInfo(timestamp: Long, checksum: String) {
+    suspend fun setLastBackupInfo(timestamp: Long, checksum: String, path: String? = null) {
         context.vaultDataStore.edit {
             it[Keys.LAST_BACKUP_TS] = timestamp
             it[Keys.LAST_BACKUP_CHECKSUM] = checksum
+            if (path != null) {
+                it[Keys.LAST_BACKUP_PATH] = path
+            }
         }
+    }
+
+    suspend fun setBackupGmailAddress(email: String) {
+        context.vaultDataStore.edit { it[Keys.BACKUP_GMAIL_ADDRESS] = email.trim() }
     }
 
     suspend fun setGithubRepoSlug(slug: String) {

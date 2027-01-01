@@ -1,7 +1,12 @@
 package com.example.security
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import com.example.BuildConfig
 import com.example.data.local.DocumentCategoryEntity
 import com.example.data.local.DocumentEntity
@@ -16,6 +21,9 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -25,7 +33,9 @@ data class BackupResult(
     val sha256Checksum: String,
     val memberCount: Int,
     val documentCount: Int,
-    val filesIncluded: Int
+    val filesIncluded: Int,
+    val displayLocation: String = "",
+    val savedUri: Uri? = null
 )
 
 data class RestoreResult(
@@ -169,20 +179,122 @@ class BackupManager(
             }
 
             val encrypted = CryptoVault.encryptWithPassword(zipBuffer.toByteArray(), password)
+            val fileName = generateBackupFileName()
             val outDir = File(context.cacheDir, "backups").apply { mkdirs() }
-            val outFile = destinationFile ?: File(outDir, "nepali_family_backup_${System.currentTimeMillis()}.nvault")
+            val outFile = destinationFile ?: File(outDir, fileName)
             outFile.writeBytes(encrypted)
             val archiveSha = CryptoVault.sha256Hex(outFile)
-            preferences.setLastBackupInfo(System.currentTimeMillis(), archiveSha)
+            val location = destinationFile?.absolutePath ?: outFile.name
+            preferences.setLastBackupInfo(System.currentTimeMillis(), archiveSha, location)
 
             BackupResult(
                 file = outFile,
                 sha256Checksum = archiveSha,
                 memberCount = members.size,
                 documentCount = documents.size,
-                filesIncluded = filesMap.size
+                filesIncluded = filesMap.size,
+                displayLocation = location
             )
         }
+
+    /**
+     * Saves a password-encrypted .nvault backup into the user-visible public folder
+     * Downloads/NepaliFamilyDocuments/ (via zero-permission MediaStore on Android 10+)
+     * so the backup survives app uninstall, reinstall, and APK updates.
+     * Also keeps a shareable copy in cacheDir/backups/ for Gmail / Share Sheet attachments.
+     */
+    suspend fun saveBackupToDownloads(password: String): BackupResult =
+        withContext(Dispatchers.IO) {
+            val fileName = generateBackupFileName()
+            val base = createEncryptedBackup(password, File(File(context.cacheDir, "backups").apply { mkdirs() }, fileName))
+            val encryptedBytes = base.file.readBytes()
+
+            var savedUri: Uri? = null
+            var displayLocation = "Downloads/$BACKUP_FOLDER_NAME/$fileName"
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$BACKUP_FOLDER_NAME")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = runCatching { resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) }.getOrNull()
+                if (uri != null) {
+                    val wrote = runCatching {
+                        resolver.openOutputStream(uri)?.use { out ->
+                            out.write(encryptedBytes)
+                            out.flush()
+                        } != null
+                    }.getOrDefault(false)
+                    if (wrote) {
+                        val doneValues = ContentValues().apply {
+                            put(MediaStore.Downloads.IS_PENDING, 0)
+                        }
+                        runCatching { resolver.update(uri, doneValues, null, null) }
+                        savedUri = uri
+                        displayLocation = "Downloads/$BACKUP_FOLDER_NAME/$fileName"
+                    } else {
+                        runCatching { resolver.delete(uri, null, null) }
+                    }
+                }
+            }
+
+            if (savedUri == null) {
+                val fallbackDir = File(
+                    context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+                    BACKUP_FOLDER_NAME
+                ).apply { mkdirs() }
+                val fallbackFile = File(fallbackDir, fileName)
+                fallbackFile.writeBytes(encryptedBytes)
+                savedUri = Uri.fromFile(fallbackFile)
+                displayLocation = if (fallbackFile.absolutePath.contains("Android/data")) {
+                    "App Storage/$BACKUP_FOLDER_NAME/$fileName"
+                } else {
+                    "Downloads/$BACKUP_FOLDER_NAME/$fileName"
+                }
+            }
+
+            preferences.setLastBackupInfo(System.currentTimeMillis(), base.sha256Checksum, displayLocation)
+            base.copy(displayLocation = displayLocation, savedUri = savedUri)
+        }
+
+    /**
+     * Writes an encrypted .nvault backup directly to a user-selected SAF URI
+     * (e.g., Google Drive linked to the user's Gmail account, SD card, or any folder).
+     */
+    suspend fun createEncryptedBackupToUri(uri: Uri, password: String): BackupResult =
+        withContext(Dispatchers.IO) {
+            val fileName = generateBackupFileName()
+            val base = createEncryptedBackup(password, File(File(context.cacheDir, "backups").apply { mkdirs() }, fileName))
+            val encryptedBytes = base.file.readBytes()
+
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(encryptedBytes)
+                out.flush()
+            } ?: error("Unable to write backup to the selected location.")
+
+            val resolvedName = resolveDisplayName(uri) ?: fileName
+            val location = "Google Drive / Selected Folder: $resolvedName"
+            preferences.setLastBackupInfo(System.currentTimeMillis(), base.sha256Checksum, location)
+            base.copy(displayLocation = location, savedUri = uri)
+        }
+
+    private fun resolveDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+        }
+    }.getOrNull()
+
+    companion object {
+        const val BACKUP_FOLDER_NAME = "NepaliFamilyDocuments"
+
+        fun generateBackupFileName(timestampMs: Long = System.currentTimeMillis()): String {
+            val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date(timestampMs))
+            return "NepaliFamilyDocs_$stamp.nvault"
+        }
+    }
 
     /** Creates an automatic local unencrypted-password snapshot inside private app storage protected by Android sandbox + Keystore-wrapped random token */
     suspend fun runAutoLocalBackup(): File? = withContext(Dispatchers.IO) {

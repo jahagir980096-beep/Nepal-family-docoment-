@@ -91,13 +91,17 @@ import com.example.scanner.CropBounds
 import com.example.scanner.ImageProcessor
 import com.example.scanner.OcrScriptMode
 import com.example.scanner.OfflineOcrEngine
+import com.example.scanner.ScanFilterMode
 import com.example.ui.components.GlassCard
 import com.example.ui.theme.CrimsonPrimary
 import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.ScannerBackdrop
 import com.example.util.LocalAppStrings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -108,6 +112,7 @@ import java.io.File
 @Composable
 fun ScannerScreen(
     scanSide: String,
+    categoryKey: String = "",
     repository: VaultRepository,
     onResultSaved: (imagePath: String?, side: String, ocrText: String?, pdfPath: String?) -> Unit,
     onBack: () -> Unit,
@@ -132,29 +137,35 @@ fun ScannerScreen(
     ) { granted -> hasCameraPermission = granted }
 
     var rawBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var previewSourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var editedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var cropBounds by remember { mutableStateOf(CropBounds()) }
     var cropMargin by remember { mutableFloatStateOf(0f) }
     var brightness by remember { mutableFloatStateOf(0f) }
     var contrast by remember { mutableFloatStateOf(1.05f) }
-    var autoEnhance by remember { mutableStateOf(true) }
+    var filterMode by remember { mutableStateOf(ScanFilterMode.MAGIC_COLOR) }
 
-    var ocrMode by remember { mutableStateOf(OcrScriptMode.BOTH) }
+    var ocrMode by remember {
+        mutableStateOf(if (categoryKey.equals("passport", ignoreCase = true)) OcrScriptMode.LATIN else OcrScriptMode.BOTH)
+    }
     var ocrText by remember { mutableStateOf("") }
     var isOcrBusy by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var isCapturing by remember { mutableStateOf(false) }
+    var isAutoScanning by remember { mutableStateOf(false) }
+    var scanStatusHint by remember { mutableStateOf<String?>(null) }
     var useFrontCamera by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
 
     val imageCapture = remember {
         ImageCapture.Builder()
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .build()
     }
 
-    LaunchedEffect(rawBitmap, cropBounds, cropMargin, brightness, contrast, autoEnhance) {
-        val src = rawBitmap ?: return@LaunchedEffect
+    LaunchedEffect(previewSourceBitmap, cropBounds, cropMargin, brightness, contrast, filterMode) {
+        val src = previewSourceBitmap ?: return@LaunchedEffect
+        if (editedBitmap != null) delay(30)
         val inset = cropMargin.coerceIn(0f, 0.2f)
         val effectiveCrop = CropBounds(
             leftFraction = (cropBounds.leftFraction + inset).coerceAtMost(0.4f),
@@ -162,18 +173,54 @@ fun ScannerScreen(
             rightFraction = (cropBounds.rightFraction - inset).coerceAtLeast(0.6f),
             bottomFraction = (cropBounds.bottomFraction - inset).coerceAtLeast(0.6f)
         )
-        editedBitmap = ImageProcessor.applyEdits(src, effectiveCrop, brightness, contrast, autoEnhance)
+        editedBitmap = ImageProcessor.applyEditsAsync(
+            source = src,
+            crop = effectiveCrop,
+            brightness = brightness,
+            contrast = contrast,
+            autoEnhance = filterMode != ScanFilterMode.ORIGINAL,
+            filterMode = filterMode
+        )
+    }
+
+    suspend fun ingestScannedBitmap(loaded: Bitmap) {
+        isAutoScanning = true
+        val auto = ImageProcessor.runAutoScan(loaded, filterMode = ScanFilterMode.ORIGINAL)
+        val fastPreview = withContext(Dispatchers.Default) {
+            ImageProcessor.scaleDownForPreview(auto.bitmap, maxDimension = 960)
+        }
+        rawBitmap = auto.bitmap
+        previewSourceBitmap = fastPreview
+        cropBounds = CropBounds()
+        cropMargin = 0f
+        brightness = 0f
+        contrast = 1.05f
+        filterMode = ScanFilterMode.MAGIC_COLOR
+        ocrText = ""
+        scanStatusHint = buildString {
+            if (auto.rotatedDegrees != 0f) {
+                append(if (s.isNepali) "फोटो सीधा गरियो (${auto.rotatedDegrees.toInt()}°)" else "Auto-rotated ${auto.rotatedDegrees.toInt()}°")
+            }
+            if (auto.perspectiveWarped) {
+                if (isNotEmpty()) append(" • ")
+                append(if (s.isNepali) "किनारा स्वतः मिलाइयो" else "Edges straightened")
+            }
+            if (isEmpty()) {
+                append(if (s.isNepali) "क्लियर स्क्यान तयार छ" else "Clear scan ready")
+            }
+        }
+        isAutoScanning = false
     }
 
     val galleryPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
+                isAutoScanning = true
                 val bmp = ImageProcessor.loadCorrectedBitmap(context, uri)
                 if (bmp != null) {
-                    rawBitmap = bmp
-                    cropBounds = ImageProcessor.detectDocumentBounds(bmp)
-                    cropMargin = 0f
-                    ocrText = ""
+                    ingestScannedBitmap(bmp)
+                } else {
+                    isAutoScanning = false
                 }
             }
         }
@@ -419,10 +466,7 @@ fun ScannerScreen(
                                             val bmp = ImageProcessor.loadCorrectedBitmap(context, Uri.fromFile(tempFile))
                                             isCapturing = false
                                             if (bmp != null) {
-                                                rawBitmap = bmp
-                                                cropBounds = ImageProcessor.detectDocumentBounds(bmp)
-                                                cropMargin = 0f
-                                                ocrText = ""
+                                                ingestScannedBitmap(bmp)
                                             } else {
                                                 cameraError = if (s.isNepali) "फोटो पढ्न सकिएन। ग्यालरीबाट छान्नुहोस्।"
                                                 else "Could not read photo. Please try again or pick from Gallery."
@@ -470,6 +514,30 @@ fun ScannerScreen(
                     Text(s.importPdf, color = PureWhite, style = MaterialTheme.typography.labelSmall)
                 }
             }
+
+            if (isAutoScanning) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.55f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(shape = RoundedCornerShape(18.dp), color = PureWhite, shadowElevation = 6.dp) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp, color = CrimsonPrimary)
+                            Text(
+                                text = if (s.isNepali) "स्क्यान मिलाएर क्लियर गरिँदैछ..." else "Auto-straightening & enhancing...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
         }
     } else {
         // CROP, ENHANCE & OFFLINE OCR REVIEW
@@ -487,19 +555,35 @@ fun ScannerScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { rawBitmap = null; editedBitmap = null }) {
+                    IconButton(onClick = { rawBitmap = null; previewSourceBitmap = null; editedBitmap = null }) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = s.back, tint = CrimsonPrimary)
                     }
                     Text(s.cropAndEnhance, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
                 Row {
                     IconButton(onClick = {
-                        rawBitmap = rawBitmap?.let { ImageProcessor.rotateBitmap(it, -90f) }
+                        val curRaw = rawBitmap ?: return@IconButton
+                        scope.launch {
+                            val (rotRaw, rotPrev) = withContext(Dispatchers.Default) {
+                                val r = ImageProcessor.rotateBitmap(curRaw, -90f)
+                                r to ImageProcessor.scaleDownForPreview(r, maxDimension = 960)
+                            }
+                            rawBitmap = rotRaw
+                            previewSourceBitmap = rotPrev
+                        }
                     }) {
                         Icon(Icons.AutoMirrored.Outlined.RotateLeft, contentDescription = s.rotateLeft, tint = CrimsonPrimary)
                     }
                     IconButton(onClick = {
-                        rawBitmap = rawBitmap?.let { ImageProcessor.rotateBitmap(it, 90f) }
+                        val curRaw = rawBitmap ?: return@IconButton
+                        scope.launch {
+                            val (rotRaw, rotPrev) = withContext(Dispatchers.Default) {
+                                val r = ImageProcessor.rotateBitmap(curRaw, 90f)
+                                r to ImageProcessor.scaleDownForPreview(r, maxDimension = 960)
+                            }
+                            rawBitmap = rotRaw
+                            previewSourceBitmap = rotPrev
+                        }
                     }) {
                         Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = s.rotateRight, tint = CrimsonPrimary)
                     }
@@ -508,32 +592,52 @@ fun ScannerScreen(
 
             // Enhanced HD Preview
             GlassCard(contentPadding = PaddingValues(10.dp)) {
-                editedBitmap?.let { bmp ->
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = s.scannerTitle,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(280.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    editedBitmap?.let { bmp ->
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = s.scannerTitle,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(280.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                        )
+                    }
+                    scanStatusHint?.let { hint ->
+                        Text(
+                            text = hint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CrimsonPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        )
+                    }
                 }
             }
 
-            // Adjustment Sliders
+            // Adjustment Sliders + CamScanner Filter Mode Chips
             GlassCard(contentPadding = PaddingValues(14.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
-                            Text(s.autoEnhance, style = MaterialTheme.typography.labelLarge)
+                        listOf(
+                            ScanFilterMode.MAGIC_COLOR to if (s.isNepali) "क्लियर कलर" else "Magic Color",
+                            ScanFilterMode.BLACK_AND_WHITE to if (s.isNepali) "B&W क्लियर" else "B&W Doc",
+                            ScanFilterMode.ORIGINAL to if (s.isNepali) "ओरिजिनल" else "Original"
+                        ).forEach { (mode, label) ->
+                            FilterChip(
+                                selected = filterMode == mode,
+                                onClick = { filterMode = mode },
+                                label = { Text(label, maxLines = 1) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = CrimsonPrimary,
+                                    selectedLabelColor = PureWhite
+                                )
+                            )
                         }
-                        Switch(checked = autoEnhance, onCheckedChange = { autoEnhance = it })
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -593,7 +697,12 @@ fun ScannerScreen(
                             val bmp = editedBitmap ?: return@OutlinedButton
                             scope.launch {
                                 isOcrBusy = true
-                                val res = OfflineOcrEngine.recognizeText(bmp, ocrMode)
+                                val res = OfflineOcrEngine.recognizeText(
+                                    bitmap = bmp,
+                                    mode = ocrMode,
+                                    categoryKey = categoryKey,
+                                    side = scanSide
+                                )
                                 ocrText = res.fullText.ifBlank { s.ocrNoText }
                                 isOcrBusy = false
                             }
@@ -624,13 +733,29 @@ fun ScannerScreen(
             }
 
             Button(
-                enabled = !isSaving && editedBitmap != null,
+                enabled = !isSaving && rawBitmap != null,
                 onClick = {
-                    val bmp = editedBitmap ?: return@Button
+                    val fullRaw = rawBitmap ?: return@Button
                     scope.launch {
                         isSaving = true
+                        val inset = cropMargin.coerceIn(0f, 0.2f)
+                        val effectiveCrop = CropBounds(
+                            leftFraction = (cropBounds.leftFraction + inset).coerceAtMost(0.4f),
+                            topFraction = (cropBounds.topFraction + inset).coerceAtMost(0.4f),
+                            rightFraction = (cropBounds.rightFraction - inset).coerceAtLeast(0.6f),
+                            bottomFraction = (cropBounds.bottomFraction - inset).coerceAtLeast(0.6f)
+                        )
+                        val hdBitmap = ImageProcessor.applyEditsAsync(
+                            source = fullRaw,
+                            crop = effectiveCrop,
+                            brightness = brightness,
+                            contrast = contrast,
+                            autoEnhance = filterMode != ScanFilterMode.ORIGINAL,
+                            filterMode = filterMode
+                        )
                         val file = repository.newVaultImageFile(if (scanSide == "BACK") "back" else "front")
-                        val path = ImageProcessor.saveBitmapHdJpeg(bmp, file, quality = 94)
+                        val path = ImageProcessor.saveBitmapHdJpeg(hdBitmap, file, quality = 94)
+                        if (hdBitmap !== fullRaw) hdBitmap.recycle()
                         val cleanOcr = ocrText.takeIf { it.isNotBlank() && it != s.ocrNoText }
                         isSaving = false
                         onResultSaved(path, scanSide, cleanOcr, null)
@@ -640,8 +765,13 @@ fun ScannerScreen(
                 shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary)
             ) {
-                Icon(Icons.Outlined.Check, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
+                if (isSaving) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = PureWhite)
+                    Spacer(Modifier.width(8.dp))
+                } else {
+                    Icon(Icons.Outlined.Check, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                }
                 Text(s.saveImage, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(16.dp))

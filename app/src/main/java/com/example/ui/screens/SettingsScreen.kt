@@ -24,7 +24,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsActive
@@ -69,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.local.VaultSettingsState
+import com.example.security.BackupManager
 import com.example.security.BackupResult
 import com.example.security.BiometricHelper
 import com.example.security.RestoreResult
@@ -86,6 +90,12 @@ import com.example.util.LocalAppStrings
 import com.example.util.ShareHelper
 import java.text.DateFormat
 import java.util.Date
+
+private enum class BackupActionMode {
+    SAVE_DOWNLOADS,
+    SEND_GMAIL,
+    SAVE_DRIVE_URI
+}
 
 @Composable
 fun SettingsScreen(
@@ -105,6 +115,8 @@ fun SettingsScreen(
     onCheckAlertsNow: () -> Unit,
     onAutoBackupToggle: (Boolean) -> Unit,
     onCreateBackup: (password: String, onResult: (Result<BackupResult>) -> Unit) -> Unit,
+    onCreateBackupToUri: (uri: Uri, password: String, onResult: (Result<BackupResult>) -> Unit) -> Unit = { _, _, _ -> },
+    onSaveBackupGmail: (email: String) -> Unit = {},
     onVerifyBackup: (uri: Uri, password: String, onResult: (Boolean) -> Unit) -> Unit,
     onRestoreBackup: (uri: Uri, password: String, onResult: (Result<RestoreResult>) -> Unit) -> Unit,
     onCheckUpdates: (String) -> Unit,
@@ -120,6 +132,8 @@ fun SettingsScreen(
     var showChangePinDialog by remember { mutableStateOf(false) }
     var showEditProfileDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
+    var backupActionMode by remember { mutableStateOf(BackupActionMode.SAVE_DOWNLOADS) }
+    var pendingSaveUri by remember { mutableStateOf<Uri?>(null) }
     var showRestoreDialog by remember { mutableStateOf(false) }
     var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
     var repoSlug by remember(settings.githubRepoSlug) { mutableStateOf(settings.githubRepoSlug) }
@@ -128,6 +142,16 @@ fun SettingsScreen(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) onCheckAlertsNow()
+    }
+
+    val saveToDriveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            pendingSaveUri = uri
+            backupActionMode = BackupActionMode.SAVE_DRIVE_URI
+            showBackupDialog = true
+        }
     }
 
     val restoreFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -291,7 +315,7 @@ fun SettingsScreen(
             }
         }
 
-        // Encrypted Backup & Restore
+        // Encrypted Backup & Restore (Gmail / Google Drive / Downloads — Zero Firebase)
         item {
             GlassCard(contentPadding = PaddingValues(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -299,6 +323,62 @@ fun SettingsScreen(
                         Icon(Icons.Outlined.Backup, contentDescription = null, tint = CrimsonPrimary)
                         Text(s.backupSection, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
+
+                    // Visible storage location guide so users always know where data lives
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = CrimsonSoft.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.14f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = if (s.isNepali) "फाइल सेभ हुने स्थान" else "Where Your Files Are Saved",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CrimsonPrimary
+                                )
+                            }
+                            Text(
+                                text = if (s.isNepali) "लाइभ डेटा: फोन भित्रको सुरक्षित एप भोल्ट (nepali_family_vault.db)"
+                                else "Live Vault: Private app storage (nepali_family_vault.db)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = if (s.isNepali) "ब्याकअप फोल्डर: Downloads/NepaliFamilyDocuments/"
+                                else "Backup Folder: Downloads/NepaliFamilyDocuments/",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (settings.lastBackupPath.isNotBlank()) {
+                                Text(
+                                    text = if (s.isNepali) "अन्तिम ब्याकअप: ${settings.lastBackupPath}"
+                                    else "Last Saved: ${settings.lastBackupPath}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusValid,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            if (settings.backupGmailAddress.isNotBlank()) {
+                                Text(
+                                    text = "Gmail: ${settings.backupGmailAddress}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(s.autoLocalBackup, style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = settings.autoBackupEnabled, onCheckedChange = onAutoBackupToggle)
@@ -308,16 +388,52 @@ fun SettingsScreen(
                             .format(Date(settings.lastBackupTimestamp))
                         Text("${s.lastBackupLabel} $formatted", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+
+                    // Primary Gmail / Google Drive Actions
+                    Button(
+                        onClick = {
+                            backupActionMode = BackupActionMode.SEND_GMAIL
+                            showBackupDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("send_backup_gmail_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Outlined.Email, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (s.isNepali) "Gmail मा ब्याकअप पठाउनुहोस्" else "Send Backup to Gmail",
+                            maxLines = 1
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            saveToDriveLauncher.launch(BackupManager.generateBackupFileName())
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("save_backup_drive_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Outlined.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (s.isNepali) "Google Drive / फोल्डरमा सेभ गर्नुहोस्" else "Save to Google Drive / Folder",
+                            maxLines = 1
+                        )
+                    }
+
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = { showBackupDialog = true },
+                        OutlinedButton(
+                            onClick = {
+                                backupActionMode = BackupActionMode.SAVE_DOWNLOADS
+                                showBackupDialog = true
+                            },
                             modifier = Modifier.weight(1f).testTag("export_backup_button"),
-                            colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
                             shape = RoundedCornerShape(14.dp)
                         ) {
                             Icon(Icons.Outlined.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(s.createEncryptedBackup, maxLines = 1)
+                            Text(if (s.isNepali) "फोनमा सेभ" else "Save Backup", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = { restoreFilePicker.launch(arrayOf("*/*")) },
@@ -329,6 +445,13 @@ fun SettingsScreen(
                             Text(s.restoreBackup, maxLines = 1)
                         }
                     }
+
+                    Text(
+                        text = if (s.isNepali) "नोट: ब्याकअप फाइल पासवर्डले सुरक्षित हुन्छ। रिस्टोर गर्दा Downloads वा Google Drive बाट छान्नुहोस्।"
+                        else "Note: Backup files are password-encrypted (.nvault). Tap Restore to pick from Gmail's Google Drive or Downloads/NepaliFamilyDocuments/.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -613,6 +736,7 @@ fun SettingsScreen(
 
     if (showChangePinDialog) {
         var current by remember { mutableStateOf("") }
+        var targetLen by remember { mutableStateOf(if (settings.pinLength in listOf(4, 6, 8)) settings.pinLength else 4) }
         var newPin by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
         AlertDialog(
@@ -623,16 +747,38 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = current,
-                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) current = it; error = null },
+                        onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) current = it; error = null },
                         label = { Text(s.currentPin) },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Text(
+                        text = if (s.isNepali) "नयाँ पिनको लम्बाइ" else "New PIN Length",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(4, 6, 8).forEach { len ->
+                            FilterChip(
+                                selected = targetLen == len,
+                                onClick = {
+                                    targetLen = len
+                                    newPin = newPin.take(len)
+                                    error = null
+                                },
+                                label = { Text(if (s.isNepali) "$len अंक" else "$len Digits") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = CrimsonPrimary,
+                                    selectedLabelColor = PureWhite
+                                )
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = newPin,
-                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) newPin = it; error = null },
-                        label = { Text(s.newPin) },
+                        onValueChange = { if (it.length <= targetLen && it.all(Char::isDigit)) newPin = it; error = null },
+                        label = { Text("${s.newPin} ($targetLen)") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -643,8 +789,9 @@ fun SettingsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (newPin.length !in 4..6) error = s.pinTooShort
-                        else onChangePin(current, newPin) { ok ->
+                        if (newPin.length != targetLen) {
+                            error = if (s.isNepali) "कृपया ठीक $targetLen अंकको पिन हाल्नुहोस्।" else "Please enter an exact $targetLen-digit PIN."
+                        } else onChangePin(current, newPin) { ok ->
                             if (ok) {
                                 onShowToast(s.pinUpdated)
                                 showChangePinDialog = false
@@ -660,20 +807,58 @@ fun SettingsScreen(
 
     if (showBackupDialog) {
         var password by remember { mutableStateOf("") }
+        var gmailInput by remember(settings.backupGmailAddress, settings.ownerContact) {
+            val initial = settings.backupGmailAddress.ifBlank {
+                if (settings.ownerContact.contains("@")) settings.ownerContact.trim() else ""
+            }
+            mutableStateOf(initial)
+        }
         var busy by remember { mutableStateOf(false) }
+
+        val dialogTitle = when (backupActionMode) {
+            BackupActionMode.SEND_GMAIL -> if (s.isNepali) "Gmail मा ब्याकअप पठाउनुहोस्" else "Send Backup to Gmail"
+            BackupActionMode.SAVE_DRIVE_URI -> if (s.isNepali) "Google Drive / फोल्डरमा सेभ गर्नुहोस्" else "Save to Google Drive / Folder"
+            BackupActionMode.SAVE_DOWNLOADS -> if (s.isNepali) "फोनमा ब्याकअप सेभ गर्नुहोस्" else "Save Backup to Downloads"
+        }
+
         AlertDialog(
             onDismissRequest = { if (!busy) showBackupDialog = false },
             containerColor = PureWhite,
-            title = { Text(s.createEncryptedBackup, fontWeight = FontWeight.Bold) },
+            title = { Text(dialogTitle, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (backupActionMode == BackupActionMode.SEND_GMAIL) {
+                        OutlinedTextField(
+                            value = gmailInput,
+                            onValueChange = { gmailInput = it },
+                            label = { Text(if (s.isNepali) "तपाईंको Gmail ठेगाना" else "Your Gmail Address") },
+                            placeholder = { Text("name@gmail.com") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("backup_gmail_input")
+                        )
+                    }
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
                         label = { Text(s.backupPassword) },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("backup_password_input")
+                    )
+                    Text(
+                        text = when (backupActionMode) {
+                            BackupActionMode.SEND_GMAIL ->
+                                if (s.isNepali) "यो फाइल Downloads/NepaliFamilyDocuments/ मा पनि सेभ हुन्छ र Gmail मा अट्याच भएर खुल्छ।"
+                                else "Saves a copy to Downloads/NepaliFamilyDocuments/ and opens Gmail with the encrypted file attached."
+                            BackupActionMode.SAVE_DRIVE_URI ->
+                                if (s.isNepali) "तपाईंले छान्नुभएको Google Drive वा फोल्डरमा सुरक्षित फाइल सेभ हुनेछ।"
+                                else "Encrypts and writes your backup directly to the Google Drive / folder you selected."
+                            BackupActionMode.SAVE_DOWNLOADS ->
+                                if (s.isNepali) "फाइल Downloads/NepaliFamilyDocuments/ मा सुरक्षित रहनेछ।"
+                                else "Saves directly to Downloads/NepaliFamilyDocuments/ (visible in File Manager)."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
@@ -682,27 +867,82 @@ fun SettingsScreen(
                     enabled = password.length >= 6 && !busy,
                     onClick = {
                         busy = true
-                        onCreateBackup(password) { res ->
-                            busy = false
-                            res.onSuccess { b ->
-                                onShowToast("${s.backupSuccess} (${b.documentCount} docs)")
-                                ShareHelper.shareFile(
-                                    context,
-                                    b.file,
-                                    "application/octet-stream",
-                                    s.createEncryptedBackup,
-                                    "SHA-256: ${b.sha256Checksum}"
-                                )
-                                showBackupDialog = false
-                            }.onFailure {
-                                onShowToast(it.message ?: s.restoreFailed)
+                        when (backupActionMode) {
+                            BackupActionMode.SAVE_DRIVE_URI -> {
+                                val targetUri = pendingSaveUri
+                                if (targetUri == null) {
+                                    busy = false
+                                    showBackupDialog = false
+                                    return@Button
+                                }
+                                onCreateBackupToUri(targetUri, password) { res ->
+                                    busy = false
+                                    res.onSuccess { b ->
+                                        onShowToast("${s.backupSuccess}: ${b.displayLocation} (${b.documentCount} docs)")
+                                        pendingSaveUri = null
+                                        showBackupDialog = false
+                                    }.onFailure {
+                                        onShowToast(it.message ?: s.restoreFailed)
+                                    }
+                                }
+                            }
+                            BackupActionMode.SEND_GMAIL -> {
+                                val cleanEmail = gmailInput.trim()
+                                if (cleanEmail.isNotBlank()) onSaveBackupGmail(cleanEmail)
+                                onCreateBackup(password) { res ->
+                                    busy = false
+                                    res.onSuccess { b ->
+                                        onShowToast("${s.backupSuccess}: ${b.displayLocation}")
+                                        val body = buildString {
+                                            appendLine("Nepali Family Documents - Encrypted Backup (.nvault)")
+                                            appendLine("Members: ${b.memberCount}")
+                                            appendLine("Documents: ${b.documentCount}")
+                                            appendLine("Files: ${b.filesIncluded}")
+                                            appendLine("Local Copy: ${b.displayLocation}")
+                                            appendLine("SHA-256: ${b.sha256Checksum}")
+                                            appendLine()
+                                            append("Keep this email safe. To restore, download the attached .nvault file and open Settings -> Restore in the app with your backup password.")
+                                        }
+                                        ShareHelper.shareFileToGmail(
+                                            context = context,
+                                            file = b.file,
+                                            recipientEmail = cleanEmail,
+                                            subject = "Nepali Family Documents Backup (${b.file.nameWithoutExtension})",
+                                            body = body,
+                                            chooserTitle = "Send Backup to Gmail"
+                                        )
+                                        showBackupDialog = false
+                                    }.onFailure {
+                                        onShowToast(it.message ?: s.restoreFailed)
+                                    }
+                                }
+                            }
+                            BackupActionMode.SAVE_DOWNLOADS -> {
+                                onCreateBackup(password) { res ->
+                                    busy = false
+                                    res.onSuccess { b ->
+                                        onShowToast("${s.backupSuccess}: ${b.displayLocation} (${b.documentCount} docs)")
+                                        showBackupDialog = false
+                                    }.onFailure {
+                                        onShowToast(it.message ?: s.restoreFailed)
+                                    }
+                                }
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary)
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                    modifier = Modifier.testTag("confirm_backup_dialog_button")
                 ) { Text(if (busy) "..." else s.confirm) }
             },
-            dismissButton = { TextButton(onClick = { showBackupDialog = false }) { Text(s.cancel) } }
+            dismissButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        pendingSaveUri = null
+                        showBackupDialog = false
+                    }
+                ) { Text(s.cancel) }
+            }
         )
     }
 

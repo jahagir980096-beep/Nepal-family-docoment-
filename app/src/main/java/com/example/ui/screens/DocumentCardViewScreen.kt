@@ -1,12 +1,15 @@
 package com.example.ui.screens
 
 import android.app.Activity
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,18 +22,22 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -43,16 +50,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -61,8 +73,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.BankAccountCodec
 import com.example.data.DocumentSideConfig
 import com.example.data.NepalBanks
@@ -83,6 +98,8 @@ import com.example.util.LocalAppStrings
 import com.example.util.NepaliCalendar
 import com.example.util.QrCodeGenerator
 import com.example.util.ShareHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -118,6 +135,7 @@ fun DocumentCardViewScreen(
     BackHandler { onBack() }
 
     var showShareDialog by remember { mutableStateOf(false) }
+    var zoomedImage by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val qrPayload = remember(doc, item.memberName, item.categoryNameEn, isBank) {
         if (isBank) {
@@ -139,8 +157,10 @@ fun DocumentCardViewScreen(
         }
     }
 
-    val qrBitmap = remember(qrPayload) {
-        QrCodeGenerator.generateBitmap(qrPayload, sizePx = 640)
+    val qrBitmap by produceState<Bitmap?>(initialValue = null, key1 = qrPayload) {
+        value = withContext(Dispatchers.Default) {
+            QrCodeGenerator.generateBitmap(qrPayload, sizePx = 512)
+        }
     }
 
     val layoutDir = LocalLayoutDirection.current
@@ -354,8 +374,22 @@ fun DocumentCardViewScreen(
                 }
 
                 // Attached Fonepay / Bank QR Photo (if saved)
-                if (!doc.frontImagePath.isNullOrBlank() && File(doc.frontImagePath).exists()) {
-                    GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
+                val bankQrFile = remember(doc.frontImagePath) {
+                    doc.frontImagePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+                }
+                if (bankQrFile != null) {
+                    val bankQrReq = remember(bankQrFile.path) {
+                        ImageRequest.Builder(context)
+                            .data(bankQrFile)
+                            .size(960)
+                            .crossfade(false)
+                            .build()
+                    }
+                    GlassCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(12.dp),
+                        onClick = { zoomedImage = (if (s.isNepali) "बैंक QR" else "Bank QR") to bankQrFile.absolutePath }
+                    ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = if (s.isNepali) "सेभ गरिएको Fonepay / बैंक QR" else "Saved Fonepay / Bank QR",
@@ -364,7 +398,7 @@ fun DocumentCardViewScreen(
                                 color = CrimsonPrimary
                             )
                             AsyncImage(
-                                model = File(doc.frontImagePath),
+                                model = bankQrReq,
                                 contentDescription = "Saved Bank QR",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp))
@@ -401,28 +435,32 @@ fun DocumentCardViewScreen(
                 }
 
                 // === FRONT SIDE CARD ===
+                val frontLabel = if (s.isNepali) sideSpec.frontLabelNe else sideSpec.frontLabelEn
                 DocumentSideCard(
-                    sideLabel = if (s.isNepali) sideSpec.frontLabelNe else sideSpec.frontLabelEn,
+                    sideLabel = frontLabel,
                     imagePath = doc.frontImagePath,
                     item = item,
                     isBackSide = false,
-                    onClickEdit = { onEdit(doc.id) }
+                    onClickEdit = { onEdit(doc.id) },
+                    onZoomImage = { path -> zoomedImage = frontLabel to path }
                 )
 
                 // === BACK SIDE CARD (Shown explicitly for ALL double-sided docs like Citizenship & Passport!) ===
                 if (sideSpec.isDoubleSided) {
+                    val backLabel = if (s.isNepali) sideSpec.backLabelNe else sideSpec.backLabelEn
                     DocumentSideCard(
-                        sideLabel = if (s.isNepali) sideSpec.backLabelNe else sideSpec.backLabelEn,
+                        sideLabel = backLabel,
                         imagePath = doc.backImagePath,
                         item = item,
                         isBackSide = true,
-                        onClickEdit = { onEdit(doc.id) }
+                        onClickEdit = { onEdit(doc.id) },
+                        onZoomImage = { path -> zoomedImage = backLabel to path }
                     )
                 }
             }
 
             // Large Scannable Offline QR Code
-            if (qrBitmap != null) {
+            qrBitmap?.let { qr ->
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = PureWhite,
@@ -435,7 +473,7 @@ fun DocumentCardViewScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Image(
-                            bitmap = qrBitmap.asImageBitmap(),
+                            bitmap = qr.asImageBitmap(),
                             contentDescription = "Document QR Code",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(204.dp)
@@ -579,13 +617,76 @@ fun DocumentCardViewScreen(
 
                     if (!isBank && doc.ocrText.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
-                        Text(s.ocrTitle, style = MaterialTheme.typography.labelMedium, color = CrimsonPrimary, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = doc.ocrText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        val sections = remember(doc.ocrText) {
+                            com.example.scanner.OfflineOcrEngine.parseSideOcrSections(doc.ocrText)
+                        }
+                        if (sections.hasLabeledSections) {
+                            if (sections.frontText.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (s.isNepali) sideSpec.frontLabelNe else sideSpec.frontLabelEn,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = CrimsonPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            ShareHelper.copyToClipboard(context, sideSpec.frontLabelEn, sections.frontText)
+                                            onShowToast(s.copiedToast)
+                                        }
+                                    ) {
+                                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy Front", tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                                Text(
+                                    text = sections.frontText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (sections.backText.isNotBlank()) {
+                                Spacer(Modifier.height(8.dp))
+                                HorizontalDivider(color = CrimsonSoft, thickness = 1.dp)
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (s.isNepali) sideSpec.backLabelNe else sideSpec.backLabelEn,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color(0xFF1E3A8A),
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            ShareHelper.copyToClipboard(context, sideSpec.backLabelEn, sections.backText)
+                                            onShowToast(s.copiedToast)
+                                        }
+                                    ) {
+                                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy Back", tint = Color(0xFF1E3A8A), modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                                Text(
+                                    text = sections.backText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            Text(s.ocrTitle, style = MaterialTheme.typography.labelMedium, color = CrimsonPrimary, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = doc.ocrText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -607,6 +708,14 @@ fun DocumentCardViewScreen(
             onDismiss = { showShareDialog = false }
         )
     }
+
+    zoomedImage?.let { (label, path) ->
+        FullScreenDocumentZoomDialog(
+            title = label,
+            imagePath = path,
+            onDismiss = { zoomedImage = null }
+        )
+    }
 }
 
 @Composable
@@ -615,11 +724,16 @@ private fun DocumentSideCard(
     imagePath: String?,
     item: DocumentWithStatus,
     isBackSide: Boolean,
-    onClickEdit: () -> Unit
+    onClickEdit: () -> Unit,
+    onZoomImage: (String) -> Unit
 ) {
     val s = LocalAppStrings.current
+    val context = LocalContext.current
     val doc = item.document
-    val hasImage = !imagePath.isNullOrBlank() && File(imagePath).exists()
+    val imageFile = remember(imagePath) {
+        imagePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+    }
+    val hasImage = imageFile != null
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -649,14 +763,63 @@ private fun DocumentSideCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.clickable(onClick = onClickEdit)
                 )
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.clickable { onZoomImage(imageFile!!.absolutePath) }
+                ) {
+                    Icon(Icons.Outlined.ZoomIn, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(15.dp))
+                    Text(
+                        text = if (s.isNepali) "जुम गरेर हेर्नुहोस्" else "Tap to zoom",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CrimsonPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
 
+        if (hasImage) {
+            val docImageReq = remember(imageFile!!.path) {
+                ImageRequest.Builder(context)
+                    .data(imageFile)
+                    .size(1600)
+                    .crossfade(false)
+                    .build()
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 210.dp, max = 380.dp)
+                    .shadow(6.dp, RoundedCornerShape(18.dp), ambientColor = CrimsonPrimary.copy(alpha = 0.14f))
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(PureWhite)
+                    .border(
+                        1.2.dp,
+                        if (isBackSide) Color(0xFF1E3A8A).copy(alpha = 0.25f) else CrimsonPrimary.copy(alpha = 0.28f),
+                        RoundedCornerShape(18.dp)
+                    )
+                    .clickable { onZoomImage(imageFile.absolutePath) }
+                    .padding(6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                AsyncImage(
+                    model = docImageReq,
+                    contentDescription = sideLabel,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 198.dp, max = 368.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            }
+        } else {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1.586f)
-                .shadow(8.dp, RoundedCornerShape(18.dp), ambientColor = CrimsonPrimary.copy(alpha = 0.16f))
+                .shadow(6.dp, RoundedCornerShape(18.dp), ambientColor = CrimsonPrimary.copy(alpha = 0.16f))
                 .clip(RoundedCornerShape(18.dp))
                 .background(
                     if (isBackSide) Brush.linearGradient(listOf(Color(0xFFF6F8FC), PureWhite, Color(0xFFEEF2FA)))
@@ -667,16 +830,9 @@ private fun DocumentSideCard(
                     if (isBackSide) Color(0xFF1E3A8A).copy(alpha = 0.25f) else CrimsonPrimary.copy(alpha = 0.28f),
                     RoundedCornerShape(18.dp)
                 )
-                .clickable(enabled = !hasImage, onClick = onClickEdit)
+                .clickable(onClick = onClickEdit)
         ) {
-            if (hasImage) {
-                AsyncImage(
-                    model = File(imagePath!!),
-                    contentDescription = sideLabel,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else if (!isBackSide) {
+            if (!isBackSide) {
                 // Styled Front Card Graphic
                 Column(
                     modifier = Modifier.fillMaxSize().padding(18.dp),
@@ -812,6 +968,98 @@ private fun DocumentSideCard(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun FullScreenDocumentZoomDialog(
+    title: String,
+    imagePath: String,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    val hdRequest = remember(imagePath) {
+        ImageRequest.Builder(context)
+            .data(File(imagePath))
+            .size(2048)
+            .crossfade(false)
+            .build()
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.95f))
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (scale > 1.2f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                scale = 2.5f
+                            }
+                        }
+                    )
+                }
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                        scale = nextScale
+                        offset = if (nextScale <= 1.01f) Offset.Zero else offset + pan
+                    }
+                }
+        ) {
+            AsyncImage(
+                model = hdRequest,
+                contentDescription = title,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offset.x,
+                        translationY = offset.y
+                    )
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.Black.copy(alpha = 0.65f)
+                ) {
+                    Text(
+                        text = title,
+                        color = PureWhite,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+                Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.65f)) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close", tint = PureWhite)
                     }
                 }
             }

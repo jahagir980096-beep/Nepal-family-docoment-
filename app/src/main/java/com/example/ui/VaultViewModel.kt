@@ -20,12 +20,14 @@ import com.example.util.AppUpdateDownloader
 import com.example.util.GitHubReleaseInfo
 import com.example.util.GitHubUpdateChecker
 import com.example.util.NepaliCalendar
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -67,6 +69,24 @@ sealed interface UpdateCheckUiState {
     data class Success(val info: GitHubReleaseInfo) : UpdateCheckUiState
     data class Error(val message: String) : UpdateCheckUiState
 }
+
+data class DocumentEditorDraft(
+    val editingDocId: Long? = null,
+    val name: String = "",
+    val docNumber: String = "",
+    val memberId: Long? = null,
+    val categoryId: Long? = null,
+    val issueAd: String? = null,
+    val issueBs: String? = null,
+    val expiryAd: String? = null,
+    val expiryBs: String? = null,
+    val authority: String = "",
+    val frontPath: String? = null,
+    val backPath: String? = null,
+    val pdfPath: String? = null,
+    val ocrText: String = "",
+    val notes: String = ""
+)
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as NepaliVaultApp
@@ -147,12 +167,22 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _calendarUseBs = MutableStateFlow(true)
     val calendarUseBs: StateFlow<Boolean> = _calendarUseBs.asStateFlow()
 
-    // Pending scanned image path passed from ScannerScreen to DocumentEditorScreen
-    private val _pendingScanResult = MutableStateFlow<Pair<String, String>?>(null) // frontPath/backPath/ocr handled separately
+    // Persistent editor draft survives Scanner round-trips so scanning Side 2 never wipes Side 1 or form fields!
+    private val _editorDraft = MutableStateFlow<DocumentEditorDraft?>(null)
+    val editorDraft: StateFlow<DocumentEditorDraft?> = _editorDraft.asStateFlow()
+
     var pendingScannedImagePath: String? = null
     var pendingScannedSide: String = "FRONT" // "FRONT" or "BACK"
     var pendingScannedOcrText: String? = null
     var pendingScannedPdfPath: String? = null
+
+    fun setEditorDraft(draft: DocumentEditorDraft?) {
+        _editorDraft.value = draft
+    }
+
+    fun clearEditorDraft() {
+        _editorDraft.value = null
+    }
 
     init {
         viewModelScope.launch {
@@ -189,7 +219,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 daysToExpiry = days
             )
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val filteredDocuments: StateFlow<List<DocumentWithStatus>> = combine(
         enrichedDocuments,
@@ -220,7 +251,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 item.document.notes.lowercase().contains(q)
             matchesFilter && matchesMember && matchesCategory && matchesQuery
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val dashboardSummary: StateFlow<DashboardSummary> = combine(
         members,
@@ -258,7 +290,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             todayBirthdays = birthdays.filter { it.daysUntil == 0L },
             alertDocs = alertDocs
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardSummary())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardSummary())
 
     // Toast helpers
     fun showToast(message: String) {
@@ -462,11 +495,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             val now = System.currentTimeMillis()
             val updated = doc.copy(id = id, updatedAt = now)
             _demoDocuments.value = listOf(updated) + _demoDocuments.value.filterNot { it.id == id }
+            _editorDraft.value = null
             onSaved(id)
             return
         }
         viewModelScope.launch {
-            val id = repository.saveDocument(doc)
+            val safeDoc = if (doc.id < 0L) doc.copy(id = 0L) else doc
+            val id = repository.saveDocument(safeDoc)
+            _editorDraft.value = null
             maybeAutoBackup()
             refreshStorageUsage()
             onSaved(id)
@@ -476,10 +512,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteDocument(doc: DocumentEntity) {
         if (_isGuestDemoMode.value) {
             _demoDocuments.value = _demoDocuments.value.filterNot { it.id == doc.id }
+            _editorDraft.value = null
             return
         }
         viewModelScope.launch {
             repository.deleteDocument(doc)
+            _editorDraft.value = null
             maybeAutoBackup()
             refreshStorageUsage()
         }
@@ -514,9 +552,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     // Encrypted Backup & Restore
     fun createBackup(password: String, onResult: (Result<BackupResult>) -> Unit) {
         viewModelScope.launch {
-            val res = runCatching { backupManager.createEncryptedBackup(password) }
+            val res = runCatching { backupManager.saveBackupToDownloads(password) }
             refreshStorageUsage()
             onResult(res)
+        }
+    }
+
+    fun createBackupToUri(uri: Uri, password: String, onResult: (Result<BackupResult>) -> Unit) {
+        viewModelScope.launch {
+            val res = runCatching { backupManager.createEncryptedBackupToUri(uri, password) }
+            refreshStorageUsage()
+            onResult(res)
+        }
+    }
+
+    fun setBackupGmailAddress(email: String) {
+        viewModelScope.launch {
+            preferences.setBackupGmailAddress(email)
         }
     }
 

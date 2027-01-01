@@ -160,14 +160,14 @@ class VaultRepository(
         }
     }
 
-    fun calculateStorageUsedBytes(): Long {
+    suspend fun calculateStorageUsedBytes(): Long = withContext(Dispatchers.IO) {
         fun dirSize(dir: File): Long {
             if (!dir.exists()) return 0L
             return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         }
         val dbFile = context.getDatabasePath("nepali_family_vault.db")
         val dbSize = if (dbFile.exists()) dbFile.length() else 0L
-        return dbSize + dirSize(vaultDocsDir) + dirSize(vaultPdfsDir) + dirSize(autoBackupDir)
+        dbSize + dirSize(vaultDocsDir) + dirSize(vaultPdfsDir) + dirSize(autoBackupDir)
     }
 
     suspend fun replaceAllFromRestore(

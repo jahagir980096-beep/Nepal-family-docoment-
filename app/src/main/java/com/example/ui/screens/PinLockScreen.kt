@@ -50,6 +50,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -108,6 +110,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun PinLockScreen(
     isPinConfigured: Boolean,
+    pinLength: Int = 0,
     ownerName: String,
     biometricEnabled: Boolean,
     hasRecovery: Boolean,
@@ -226,6 +229,7 @@ fun PinLockScreen(
             } else {
                 // RETURNING USER: WELCOME BACK + PIN UNLOCK
                 UnlockVaultPanel(
+                    pinLength = pinLength,
                     ownerName = ownerName,
                     biometricEnabled = biometricEnabled,
                     biometricAvailable = biometricAvailable && activity != null,
@@ -404,6 +408,7 @@ private fun CreateAccountForm(
     val s = LocalAppStrings.current
     var fullName by remember { mutableStateOf("") }
     var contact by remember { mutableStateOf("") }
+    var selectedPinLength by remember { mutableIntStateOf(4) }
     var pin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var showPinText by remember { mutableStateOf(true) }
@@ -411,6 +416,7 @@ private fun CreateAccountForm(
     var questionExpanded by remember { mutableStateOf(false) }
     var recoveryAnswer by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var isCreating by remember { mutableStateOf(false) }
 
     Text(
         text = s.createAccountTitle,
@@ -465,14 +471,55 @@ private fun CreateAccountForm(
                 modifier = Modifier.fillMaxWidth().testTag("create_account_contact_input")
             )
 
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = if (s.isNepali) "पिनको लम्बाइ छान्नुहोस्" else "Choose PIN Length",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(4, 6, 8).forEach { len ->
+                        FilterChip(
+                            selected = selectedPinLength == len,
+                            onClick = {
+                                selectedPinLength = len
+                                pin = pin.take(len)
+                                confirmPin = confirmPin.take(len)
+                                errorMessage = null
+                            },
+                            label = {
+                                Text(
+                                    text = if (s.isNepali) "$len अंक" else "$len Digits",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = CrimsonPrimary,
+                                selectedLabelColor = PureWhite
+                            ),
+                            modifier = Modifier.weight(1f).testTag("pin_length_chip_$len")
+                        )
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = pin,
                 onValueChange = { raw ->
-                    val digits = raw.filter(Char::isDigit).take(6)
+                    val digits = raw.filter(Char::isDigit).take(selectedPinLength)
                     pin = digits
                     errorMessage = null
                 },
-                label = { Text(s.createPinFieldLabel) },
+                label = {
+                    Text(
+                        if (s.isNepali) "$selectedPinLength अंकको पिन *"
+                        else "Create $selectedPinLength-Digit PIN *"
+                    )
+                },
                 leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null, tint = CrimsonPrimary) },
                 trailingIcon = {
                     IconButton(onClick = { showPinText = !showPinText }) {
@@ -495,11 +542,16 @@ private fun CreateAccountForm(
             OutlinedTextField(
                 value = confirmPin,
                 onValueChange = { raw ->
-                    val digits = raw.filter(Char::isDigit).take(6)
+                    val digits = raw.filter(Char::isDigit).take(selectedPinLength)
                     confirmPin = digits
                     errorMessage = null
                 },
-                label = { Text(s.confirmPinFieldLabel) },
+                label = {
+                    Text(
+                        if (s.isNepali) "$selectedPinLength अंकको पिन फेरि हाल्नुहोस् *"
+                        else "Confirm $selectedPinLength-Digit PIN *"
+                    )
+                },
                 leadingIcon = { Icon(Icons.Outlined.Check, contentDescription = null, tint = CrimsonPrimary) },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFamily),
@@ -559,26 +611,34 @@ private fun CreateAccountForm(
             Spacer(Modifier.height(4.dp))
 
             Button(
+                enabled = !isCreating,
                 onClick = {
                     when {
                         fullName.trim().length < 2 -> errorMessage = "${s.accountNameLabel}: ${s.requiredField}"
-                        pin.length !in 4..6 -> errorMessage = s.pinTooShort
+                        pin.length != selectedPinLength -> errorMessage = if (s.isNepali) "कृपया ठीक $selectedPinLength अंकको पिन हाल्नुहोस्।" else "Please enter an exact $selectedPinLength-digit PIN."
                         pin != confirmPin -> errorMessage = s.pinMismatch
                         recoveryAnswer.trim().length < 2 -> errorMessage = "${s.recoveryAnswerLabel}: ${s.requiredField}"
-                        else -> onCreateAccount(
-                            fullName.trim(),
-                            contact.trim(),
-                            pin,
-                            selectedQIndex,
-                            recoveryAnswer.trim()
-                        )
+                        else -> {
+                            isCreating = true
+                            onCreateAccount(
+                                fullName.trim(),
+                                contact.trim(),
+                                pin,
+                                selectedQIndex,
+                                recoveryAnswer.trim()
+                            )
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(54.dp).testTag("create_account_submit_button"),
                 shape = RoundedCornerShape(18.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary)
             ) {
-                Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(20.dp))
+                if (isCreating) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = PureWhite)
+                } else {
+                    Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(20.dp))
+                }
                 Spacer(Modifier.width(8.dp))
                 Text(s.createAccountButton, fontWeight = FontWeight.Bold)
             }
@@ -625,6 +685,7 @@ private fun CreateAccountForm(
 
 @Composable
 private fun UnlockVaultPanel(
+    pinLength: Int,
     ownerName: String,
     biometricEnabled: Boolean,
     biometricAvailable: Boolean,
@@ -635,10 +696,14 @@ private fun UnlockVaultPanel(
     onRecoverPin: (answer: String, newPin: String, onResult: (Boolean) -> Unit) -> Unit
 ) {
     val s = LocalAppStrings.current
+    val hasExactLength = pinLength in 4..8
+    val maxInputLength = if (hasExactLength) pinLength else 8
+
     var pinInput by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var failedAttempts by remember { mutableIntStateOf(0) }
     var lockoutSeconds by remember { mutableIntStateOf(0) }
+    var isVerifying by remember { mutableStateOf(false) }
     var showForgotDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(lockoutSeconds) {
@@ -649,13 +714,18 @@ private fun UnlockVaultPanel(
         }
     }
 
-    fun submitPin() {
-        if (lockoutSeconds > 0) return
-        if (pinInput.length !in 4..6) {
-            errorMessage = s.pinTooShort
+    fun submitPin(candidate: String = pinInput) {
+        if (lockoutSeconds > 0 || isVerifying) return
+        val minRequired = if (hasExactLength) pinLength else 4
+        if (candidate.length < minRequired) {
+            errorMessage = if (hasExactLength) {
+                if (s.isNepali) "कृपया $pinLength अंकको पिन हाल्नुहोस्।" else "Enter your $pinLength-digit PIN."
+            } else s.pinTooShort
             return
         }
-        onVerifyPin(pinInput) { ok ->
+        isVerifying = true
+        onVerifyPin(candidate) { ok ->
+            isVerifying = false
             if (!ok) {
                 failedAttempts++
                 pinInput = ""
@@ -672,6 +742,16 @@ private fun UnlockVaultPanel(
         }
     }
 
+    fun onDigitPressed(digit: String) {
+        if (lockoutSeconds > 0 || isVerifying || pinInput.length >= maxInputLength) return
+        val updated = pinInput + digit
+        pinInput = updated
+        errorMessage = null
+        if (hasExactLength && updated.length == pinLength) {
+            submitPin(updated)
+        }
+    }
+
     Text(
         text = if (ownerName.isNotBlank()) String.format(s.welcomeBackName, ownerName) else s.lockTitle,
         style = MaterialTheme.typography.headlineMedium,
@@ -681,7 +761,9 @@ private fun UnlockVaultPanel(
     )
     Spacer(Modifier.height(6.dp))
     Text(
-        text = s.enterPinSubtitle,
+        text = if (hasExactLength) {
+            if (s.isNepali) "तपाईंको $pinLength अंकको पिन हाल्नुहोस्" else "Enter your $pinLength-digit PIN"
+        } else s.enterPinSubtitle,
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center
@@ -689,34 +771,24 @@ private fun UnlockVaultPanel(
 
     Spacer(Modifier.height(22.dp))
 
-    // PIN Dots
+    // Exact matching PIN dots (4, 6, or 8 slots — zero extra ghost dots!)
+    val displayDotCount = if (hasExactLength) pinLength else maxOf(4, pinInput.length.coerceAtMost(8))
+    val dotSpacing = if (displayDotCount >= 8) 9.dp else 13.dp
     Row(
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(dotSpacing),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(vertical = 8.dp)
+        modifier = Modifier.padding(vertical = 8.dp).testTag("pin_dots_row")
     ) {
-        val maxDots = maxOf(4, pinInput.length.coerceAtMost(6))
-        for (i in 0 until 6) {
+        for (i in 0 until displayDotCount) {
             val filled = i < pinInput.length
-            val visibleSlot = i < maxDots
             Box(
                 modifier = Modifier
-                    .size(if (filled) 18.dp else 15.dp)
+                    .size(if (displayDotCount >= 8) (if (filled) 15.dp else 13.dp) else (if (filled) 18.dp else 15.dp))
                     .clip(CircleShape)
-                    .background(
-                        when {
-                            filled -> CrimsonPrimary
-                            visibleSlot -> CrimsonSoft
-                            else -> Color.Transparent
-                        }
-                    )
+                    .background(if (filled) CrimsonPrimary else CrimsonSoft)
                     .border(
                         width = 1.5.dp,
-                        color = when {
-                            filled -> CrimsonPrimary
-                            visibleSlot -> CrimsonPrimary.copy(alpha = 0.45f)
-                            else -> CrimsonPrimary.copy(alpha = 0.18f)
-                        },
+                        color = if (filled) CrimsonPrimary else CrimsonPrimary.copy(alpha = 0.48f),
                         shape = CircleShape
                     )
             )
@@ -724,13 +796,30 @@ private fun UnlockVaultPanel(
     }
 
     Spacer(Modifier.height(6.dp))
-    Text(
-        text = errorMessage ?: s.setPinLengthHint,
-        color = if (errorMessage != null) StatusExpired else MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodySmall,
-        fontWeight = if (errorMessage != null) FontWeight.SemiBold else FontWeight.Normal,
-        textAlign = TextAlign.Center
-    )
+    if (isVerifying) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = CrimsonPrimary)
+            Text(
+                text = if (s.isNepali) "जाँच हुँदैछ..." else "Unlocking...",
+                style = MaterialTheme.typography.bodySmall,
+                color = CrimsonPrimary,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    } else {
+        Text(
+            text = errorMessage ?: if (hasExactLength) {
+                if (s.isNepali) "$pinLength अंकको पिन सेट गरिएको छ" else "$pinLength-digit PIN enabled"
+            } else s.setPinLengthHint,
+            color = if (errorMessage != null) StatusExpired else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (errorMessage != null) FontWeight.SemiBold else FontWeight.Normal,
+            textAlign = TextAlign.Center
+        )
+    }
 
     Spacer(Modifier.height(20.dp))
 
@@ -754,12 +843,7 @@ private fun UnlockVaultPanel(
                         PinKeyButton(
                             label = digit,
                             modifier = Modifier.weight(1f).testTag("pin_key_$digit"),
-                            onClick = {
-                                if (lockoutSeconds == 0 && pinInput.length < 6) {
-                                    pinInput += digit
-                                    errorMessage = null
-                                }
-                            }
+                            onClick = { onDigitPressed(digit) }
                         )
                     }
                 }
@@ -782,38 +866,34 @@ private fun UnlockVaultPanel(
                         contentDescription = s.back,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
-                        onClick = { if (pinInput.isNotEmpty()) pinInput = pinInput.dropLast(1) }
+                        onClick = { if (pinInput.isNotEmpty() && !isVerifying) pinInput = pinInput.dropLast(1) }
                     )
                 }
 
                 PinKeyButton(
                     label = "0",
                     modifier = Modifier.weight(1f).testTag("pin_key_0"),
-                    onClick = {
-                        if (lockoutSeconds == 0 && pinInput.length < 6) {
-                            pinInput += "0"
-                            errorMessage = null
-                        }
-                    }
+                    onClick = { onDigitPressed("0") }
                 )
 
+                val canSubmit = if (hasExactLength) pinInput.length == pinLength else pinInput.length >= 4
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .aspectRatio(1.15f)
                         .clip(RoundedCornerShape(20.dp))
                         .background(
-                            if (pinInput.length >= 4 && lockoutSeconds == 0) CrimsonPrimary
+                            if (canSubmit && lockoutSeconds == 0 && !isVerifying) CrimsonPrimary
                             else CrimsonSoft
                         )
-                        .clickable(enabled = pinInput.length >= 4 && lockoutSeconds == 0) { submitPin() }
+                        .clickable(enabled = canSubmit && lockoutSeconds == 0 && !isVerifying) { submitPin() }
                         .testTag("pin_submit_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Check,
                         contentDescription = s.confirm,
-                        tint = if (pinInput.length >= 4) PureWhite else CrimsonPrimary.copy(alpha = 0.45f),
+                        tint = if (canSubmit) PureWhite else CrimsonPrimary.copy(alpha = 0.45f),
                         modifier = Modifier.size(28.dp)
                     )
                 }
@@ -842,6 +922,7 @@ private fun UnlockVaultPanel(
 
     if (showForgotDialog) {
         var ans by remember { mutableStateOf("") }
+        var targetLen by remember { mutableIntStateOf(if (hasExactLength) pinLength else 4) }
         var newPin by remember { mutableStateOf("") }
         var recError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
@@ -849,7 +930,7 @@ private fun UnlockVaultPanel(
             containerColor = PureWhite,
             title = { Text(s.recoveryTitle, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = s.recoveryQuestions.getOrElse(recoveryQuestionIndex) { s.recoveryQuestions.first() },
                         style = MaterialTheme.typography.bodyMedium,
@@ -863,10 +944,27 @@ private fun UnlockVaultPanel(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(4, 6, 8).forEach { len ->
+                            FilterChip(
+                                selected = targetLen == len,
+                                onClick = {
+                                    targetLen = len
+                                    newPin = newPin.take(len)
+                                    recError = null
+                                },
+                                label = { Text("$len", fontWeight = FontWeight.SemiBold) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = CrimsonPrimary,
+                                    selectedLabelColor = PureWhite
+                                )
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = newPin,
-                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) newPin = it },
-                        label = { Text(s.newPin) },
+                        onValueChange = { if (it.length <= targetLen && it.all(Char::isDigit)) newPin = it; recError = null },
+                        label = { Text("${s.newPin} ($targetLen)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         visualTransformation = PasswordVisualTransformation(),
@@ -880,8 +978,9 @@ private fun UnlockVaultPanel(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (newPin.length !in 4..6) recError = s.pinTooShort
-                        else onRecoverPin(ans, newPin) { ok ->
+                        if (newPin.length != targetLen) {
+                            recError = if (s.isNepali) "कृपया ठीक $targetLen अंकको पिन हाल्नुहोस्।" else "Enter an exact $targetLen-digit PIN."
+                        } else onRecoverPin(ans, newPin) { ok ->
                             if (ok) showForgotDialog = false
                             else recError = s.recoveryFailed
                         }

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.app.Activity
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -161,11 +162,10 @@ fun DashboardScreen(
         }
     }
 
-    val logoPainter = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.app_logo)
-    } else null
-
-    val todayBs = NepaliCalendar.adIsoToBs(NepaliCalendar.todayAdIso())
+    val todayBs = remember { NepaliCalendar.adIsoToBs(NepaliCalendar.todayAdIso()) }
+    val todayDateStr = remember(todayBs, isNepali) {
+        todayBs?.format(isNepali) ?: NepaliCalendar.formatAdDisplay(NepaliCalendar.todayAdIso(), isNepali)
+    }
     val docCountsByCategory = remember(documents) {
         documents.groupingBy { it.categoryId }.eachCount()
     }
@@ -230,11 +230,9 @@ fun DashboardScreen(
                                     border = BorderStroke(1.5.dp, PureWhite),
                                     modifier = Modifier.size(48.dp)
                                 ) {
-                                    AsyncImage(
-                                        model = R.drawable.app_logo,
+                                    Image(
+                                        painter = painterResource(R.drawable.app_logo),
                                         contentDescription = s.appTitle,
-                                        placeholder = logoPainter,
-                                        error = logoPainter,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
                                     )
@@ -314,10 +312,8 @@ fun DashboardScreen(
                                         tint = PureWhite,
                                         modifier = Modifier.size(13.dp)
                                     )
-                                    val dateStr = todayBs?.format(isNepali)
-                                        ?: NepaliCalendar.formatAdDisplay(NepaliCalendar.todayAdIso(), isNepali)
                                     Text(
-                                        text = "${s.offlineBadge} • $dateStr",
+                                        text = "${s.offlineBadge} • $todayDateStr",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = PureWhite,
                                         fontWeight = FontWeight.Medium,
@@ -352,15 +348,10 @@ fun DashboardScreen(
                                 .fillMaxWidth()
                                 .widthIn(max = 840.dp)
                                 .align(Alignment.Center)
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                                .shadow(
-                                    elevation = 10.dp,
-                                    shape = RoundedCornerShape(22.dp),
-                                    ambientColor = CrimsonPrimary.copy(alpha = 0.20f),
-                                    spotColor = CrimsonPrimary.copy(alpha = 0.22f)
-                                ),
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
                             shape = RoundedCornerShape(22.dp),
                             color = PureWhite,
+                            shadowElevation = 4.dp,
                             border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.12f))
                         ) {
                             Column(

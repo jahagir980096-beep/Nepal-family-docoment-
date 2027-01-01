@@ -4,10 +4,7 @@ import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -104,6 +101,7 @@ class MainActivity : FragmentActivity() {
                     if (!isUnlocked) {
                         PinLockScreen(
                             isPinConfigured = settings.isPinConfigured,
+                            pinLength = settings.pinLength,
                             ownerName = settings.ownerName,
                             biometricEnabled = settings.biometricEnabled,
                             hasRecovery = hasRecovery,
@@ -153,21 +151,6 @@ class MainActivity : FragmentActivity() {
 @Composable
 private fun VaultMainShell(viewModel: VaultViewModel) {
     val s = LocalAppStrings.current
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val members by viewModel.members.collectAsStateWithLifecycle()
-    val categories by viewModel.categories.collectAsStateWithLifecycle()
-    val documents by viewModel.documents.collectAsStateWithLifecycle()
-    val enrichedDocuments by viewModel.enrichedDocuments.collectAsStateWithLifecycle()
-    val filteredDocuments by viewModel.filteredDocuments.collectAsStateWithLifecycle()
-    val summary by viewModel.dashboardSummary.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val docFilter by viewModel.docFilter.collectAsStateWithLifecycle()
-    val memberFilterId by viewModel.selectedMemberFilterId.collectAsStateWithLifecycle()
-    val categoryFilterId by viewModel.selectedCategoryFilterId.collectAsStateWithLifecycle()
-    val storageBytes by viewModel.storageBytes.collectAsStateWithLifecycle()
-    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
-    val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
-    val isGuestDemoMode by viewModel.isGuestDemoMode.collectAsStateWithLifecycle()
     val toastMsg by viewModel.toastMessage.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -191,18 +174,26 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
     var pendingScanOcr by remember { mutableStateOf<String?>(null) }
     var pendingScanPdf by remember { mutableStateOf<String?>(null) }
 
-    val navTabs = listOf(
-        NavTab(AppScreen.HOME, s.navHome, Icons.Outlined.Home, Icons.Filled.Home),
-        NavTab(AppScreen.FAMILY, s.navFamily, Icons.Outlined.Group, Icons.Filled.Group),
-        NavTab(AppScreen.DOCUMENTS, s.navDocuments, Icons.Outlined.Description, Icons.Filled.Description),
-        NavTab(AppScreen.SETTINGS, s.navSettings, Icons.Outlined.Settings, Icons.Filled.Settings)
-    )
+    val navTabs = remember(s) {
+        listOf(
+            NavTab(AppScreen.HOME, s.navHome, Icons.Outlined.Home, Icons.Filled.Home),
+            NavTab(AppScreen.FAMILY, s.navFamily, Icons.Outlined.Group, Icons.Filled.Group),
+            NavTab(AppScreen.DOCUMENTS, s.navDocuments, Icons.Outlined.Description, Icons.Filled.Description),
+            NavTab(AppScreen.SETTINGS, s.navSettings, Icons.Outlined.Settings, Icons.Filled.Settings)
+        )
+    }
 
     val showChrome = currentScreen != AppScreen.DOC_EDITOR &&
         currentScreen != AppScreen.SCANNER &&
         currentScreen != AppScreen.DOC_CARD_VIEW
 
-    LiquidGlassBackdrop {
+    // Skip gradient orb overdraw when the active screen already draws a solid opaque background
+    val needsBackdrop = currentScreen == AppScreen.FAMILY ||
+        currentScreen == AppScreen.DOCUMENTS ||
+        currentScreen == AppScreen.SETTINGS ||
+        currentScreen == AppScreen.DOC_EDITOR
+
+    val shellContent: @Composable () -> Unit = {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useRail = maxWidth >= 600.dp
 
@@ -278,13 +269,14 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                         }
                     }
                 ) { innerPadding ->
-                    AnimatedContent(
-                        targetState = currentScreen,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
-                        label = "screenTransition"
-                    ) { screen ->
-                        when (screen) {
-                            AppScreen.HOME -> DashboardScreen(
+                    when (currentScreen) {
+                        AppScreen.HOME -> {
+                            val summary by viewModel.dashboardSummary.collectAsStateWithLifecycle()
+                            val categories by viewModel.categories.collectAsStateWithLifecycle()
+                            val documents by viewModel.documents.collectAsStateWithLifecycle()
+                            val settings by viewModel.settings.collectAsStateWithLifecycle()
+                            val isGuestDemoMode by viewModel.isGuestDemoMode.collectAsStateWithLifecycle()
+                            DashboardScreen(
                                 summary = summary,
                                 categories = categories,
                                 documents = documents,
@@ -310,6 +302,10 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                 onNavigateScanner = {
                                     editingDocumentId = null
                                     preselectedCategoryId = null
+                                    pendingScanPath = null
+                                    pendingScanOcr = null
+                                    pendingScanPdf = null
+                                    viewModel.clearEditorDraft()
                                     pendingScanSide = "FRONT"
                                     previousScreenBeforeScanner = AppScreen.DOC_EDITOR
                                     currentScreen = AppScreen.SCANNER
@@ -317,6 +313,10 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                 onNavigateAddDoc = {
                                     editingDocumentId = null
                                     preselectedCategoryId = null
+                                    pendingScanPath = null
+                                    pendingScanOcr = null
+                                    pendingScanPdf = null
+                                    viewModel.clearEditorDraft()
                                     currentScreen = AppScreen.DOC_EDITOR
                                 },
                                 onOpenDocument = { id ->
@@ -326,8 +326,13 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                 },
                                 contentPadding = innerPadding
                             )
+                        }
 
-                            AppScreen.FAMILY -> FamilyScreen(
+                        AppScreen.FAMILY -> {
+                            val members by viewModel.members.collectAsStateWithLifecycle()
+                            val documents by viewModel.documents.collectAsStateWithLifecycle()
+                            val settings by viewModel.settings.collectAsStateWithLifecycle()
+                            FamilyScreen(
                                 members = members,
                                 documents = documents,
                                 repository = viewModel.repository,
@@ -342,8 +347,17 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                 },
                                 contentPadding = innerPadding
                             )
+                        }
 
-                            AppScreen.DOCUMENTS -> DocumentsScreen(
+                        AppScreen.DOCUMENTS -> {
+                            val filteredDocuments by viewModel.filteredDocuments.collectAsStateWithLifecycle()
+                            val members by viewModel.members.collectAsStateWithLifecycle()
+                            val categories by viewModel.categories.collectAsStateWithLifecycle()
+                            val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+                            val docFilter by viewModel.docFilter.collectAsStateWithLifecycle()
+                            val memberFilterId by viewModel.selectedMemberFilterId.collectAsStateWithLifecycle()
+                            val categoryFilterId by viewModel.selectedCategoryFilterId.collectAsStateWithLifecycle()
+                            DocumentsScreen(
                                 documents = filteredDocuments,
                                 members = members,
                                 categories = categories,
@@ -370,11 +384,19 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                 onAddDocument = {
                                     editingDocumentId = null
                                     preselectedCategoryId = categoryFilterId
+                                    pendingScanPath = null
+                                    pendingScanOcr = null
+                                    pendingScanPdf = null
+                                    viewModel.clearEditorDraft()
                                     currentScreen = AppScreen.DOC_EDITOR
                                 },
                                 onOpenScanner = {
                                     editingDocumentId = null
                                     preselectedCategoryId = categoryFilterId
+                                    pendingScanPath = null
+                                    pendingScanOcr = null
+                                    pendingScanPdf = null
+                                    viewModel.clearEditorDraft()
                                     pendingScanSide = "FRONT"
                                     previousScreenBeforeScanner = AppScreen.DOC_EDITOR
                                     currentScreen = AppScreen.SCANNER
@@ -382,8 +404,14 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                 onShowToast = { viewModel.showToast(it) },
                                 contentPadding = innerPadding
                             )
+                        }
 
-                            AppScreen.SETTINGS -> SettingsScreen(
+                        AppScreen.SETTINGS -> {
+                            val settings by viewModel.settings.collectAsStateWithLifecycle()
+                            val storageBytes by viewModel.storageBytes.collectAsStateWithLifecycle()
+                            val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+                            val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
+                            SettingsScreen(
                                 settings = settings,
                                 storageBytes = storageBytes,
                                 updateState = updateState,
@@ -407,6 +435,8 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                 },
                                 onAutoBackupToggle = { viewModel.setAutoBackupEnabled(it) },
                                 onCreateBackup = { pw, cb -> viewModel.createBackup(pw, cb) },
+                                onCreateBackupToUri = { uri, pw, cb -> viewModel.createBackupToUri(uri, pw, cb) },
+                                onSaveBackupGmail = { email -> viewModel.setBackupGmailAddress(email) },
                                 onVerifyBackup = { uri, pw, cb -> viewModel.verifyBackup(uri, pw, cb) },
                                 onRestoreBackup = { uri, pw, cb -> viewModel.restoreBackup(uri, pw, cb) },
                                 onCheckUpdates = { viewModel.checkForUpdates(it) },
@@ -415,117 +445,160 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                 onShowToast = { viewModel.showToast(it) },
                                 contentPadding = innerPadding
                             )
+                        }
 
-                            AppScreen.DOC_CARD_VIEW -> {
-                                val targetItem = viewingDocumentId?.let { id ->
-                                    enrichedDocuments.find { it.document.id == id }
-                                }
-                                if (targetItem != null) {
-                                    DocumentCardViewScreen(
-                                        item = targetItem,
-                                        repository = viewModel.repository,
-                                        onEdit = { id ->
-                                            editingDocumentId = id
-                                            preselectedCategoryId = null
-                                            currentScreen = AppScreen.DOC_EDITOR
-                                        },
-                                        onBack = { currentScreen = previousScreenBeforeCardView },
-                                        onShowToast = { viewModel.showToast(it) },
-                                        contentPadding = innerPadding
-                                    )
-                                } else {
-                                    LaunchedEffect(Unit) {
-                                        currentScreen = previousScreenBeforeCardView
-                                    }
+                        AppScreen.DOC_CARD_VIEW -> {
+                            val enrichedDocuments by viewModel.enrichedDocuments.collectAsStateWithLifecycle()
+                            val targetItem = viewingDocumentId?.let { id ->
+                                enrichedDocuments.find { it.document.id == id }
+                            }
+                            if (targetItem != null) {
+                                DocumentCardViewScreen(
+                                    item = targetItem,
+                                    repository = viewModel.repository,
+                                    onEdit = { id ->
+                                        editingDocumentId = id
+                                        preselectedCategoryId = null
+                                        pendingScanPath = null
+                                        pendingScanOcr = null
+                                        pendingScanPdf = null
+                                        viewModel.clearEditorDraft()
+                                        currentScreen = AppScreen.DOC_EDITOR
+                                    },
+                                    onBack = { currentScreen = previousScreenBeforeCardView },
+                                    onShowToast = { viewModel.showToast(it) },
+                                    contentPadding = innerPadding
+                                )
+                            } else {
+                                LaunchedEffect(Unit) {
+                                    currentScreen = previousScreenBeforeCardView
                                 }
                             }
+                        }
 
-                            AppScreen.DOC_EDITOR -> {
-                                val editingDoc = editingDocumentId?.let { id -> documents.find { it.id == id } }
-                                val targetCatId = editingDoc?.categoryId ?: preselectedCategoryId
-                                val targetCatKey = categories.find { it.id == targetCatId }?.key
-                                val bankCatId = categories.find { !it.isCustom && it.key == "bank" }?.id ?: targetCatId ?: 1L
+                        AppScreen.DOC_EDITOR -> {
+                            val documents by viewModel.documents.collectAsStateWithLifecycle()
+                            val members by viewModel.members.collectAsStateWithLifecycle()
+                            val categories by viewModel.categories.collectAsStateWithLifecycle()
+                            val editorDraft by viewModel.editorDraft.collectAsStateWithLifecycle()
+                            val categoryFilterId by viewModel.selectedCategoryFilterId.collectAsStateWithLifecycle()
 
-                                if (targetCatKey == "bank") {
-                                    BankAccountEditorScreen(
-                                        existingDocument = editingDoc,
-                                        bankCategoryId = bankCatId,
-                                        members = members,
-                                        repository = viewModel.repository,
-                                        onSave = { doc ->
-                                            viewModel.saveDocument(doc) { savedId ->
-                                                viewingDocumentId = savedId
-                                                preselectedCategoryId = null
-                                                currentScreen = if (editingDocumentId != null) AppScreen.DOC_CARD_VIEW else AppScreen.DOCUMENTS
-                                            }
-                                        },
-                                        onDelete = { doc ->
-                                            viewModel.deleteDocument(doc)
-                                            viewingDocumentId = null
+                            val editingDoc = editingDocumentId?.let { id -> documents.find { it.id == id } }
+                            val targetCatId = editorDraft?.categoryId ?: editingDoc?.categoryId ?: preselectedCategoryId
+                            val targetCatKey = categories.find { it.id == targetCatId }?.key
+                            val bankCatId = categories.find { !it.isCustom && it.key == "bank" }?.id ?: targetCatId ?: 1L
+
+                            if (targetCatKey == "bank" && editorDraft == null) {
+                                BankAccountEditorScreen(
+                                    existingDocument = editingDoc,
+                                    bankCategoryId = bankCatId,
+                                    members = members,
+                                    repository = viewModel.repository,
+                                    onSave = { doc ->
+                                        val wasEditing = editingDocumentId != null
+                                        viewModel.saveDocument(doc) { savedId ->
+                                            viewingDocumentId = savedId
+                                            editingDocumentId = null
                                             preselectedCategoryId = null
-                                            currentScreen = AppScreen.DOCUMENTS
-                                        },
-                                        onBack = {
-                                            preselectedCategoryId = null
-                                            currentScreen = if (editingDocumentId != null && viewingDocumentId == editingDocumentId) {
-                                                AppScreen.DOC_CARD_VIEW
-                                            } else {
-                                                AppScreen.DOCUMENTS
+                                            viewModel.setDocFilter(DocFilterMode.ALL)
+                                            viewModel.setMemberFilter(null)
+                                            viewModel.updateSearchQuery("")
+                                            if (categoryFilterId != null && categoryFilterId != doc.categoryId) {
+                                                viewModel.setCategoryFilter(doc.categoryId)
                                             }
-                                        },
-                                        onShowToast = { viewModel.showToast(it) },
-                                        contentPadding = innerPadding
-                                    )
-                                } else {
-                                    DocumentEditorScreen(
-                                        existingDocument = editingDoc,
-                                        initialCategoryId = preselectedCategoryId,
-                                        members = members,
-                                        categories = categories,
-                                        repository = viewModel.repository,
-                                        pendingFrontOrBackPath = pendingScanPath,
-                                        pendingSide = pendingScanSide,
-                                        pendingOcrText = pendingScanOcr,
-                                        pendingPdfPath = pendingScanPdf,
-                                        onConsumePendingScan = {
+                                            currentScreen = if (wasEditing) AppScreen.DOC_CARD_VIEW else AppScreen.DOCUMENTS
+                                        }
+                                    },
+                                    onDelete = { doc ->
+                                        viewModel.deleteDocument(doc)
+                                        viewingDocumentId = null
+                                        editingDocumentId = null
+                                        preselectedCategoryId = null
+                                        currentScreen = AppScreen.DOCUMENTS
+                                    },
+                                    onBack = {
+                                        val backToCard = editingDocumentId != null && viewingDocumentId == editingDocumentId
+                                        editingDocumentId = null
+                                        preselectedCategoryId = null
+                                        currentScreen = if (backToCard) AppScreen.DOC_CARD_VIEW else AppScreen.DOCUMENTS
+                                    },
+                                    onShowToast = { viewModel.showToast(it) },
+                                    contentPadding = innerPadding
+                                )
+                            } else {
+                                DocumentEditorScreen(
+                                    existingDocument = editingDoc,
+                                    draft = editorDraft,
+                                    initialCategoryId = preselectedCategoryId,
+                                    members = members,
+                                    categories = categories,
+                                    repository = viewModel.repository,
+                                    pendingFrontOrBackPath = pendingScanPath,
+                                    pendingSide = pendingScanSide,
+                                    pendingOcrText = pendingScanOcr,
+                                    pendingPdfPath = pendingScanPdf,
+                                    onDraftChanged = { viewModel.setEditorDraft(it) },
+                                    onConsumePendingScan = {
+                                        pendingScanPath = null
+                                        pendingScanOcr = null
+                                        pendingScanPdf = null
+                                    },
+                                    onOpenScannerForSide = { side, currentDraft ->
+                                        viewModel.setEditorDraft(currentDraft)
+                                        pendingScanSide = side
+                                        previousScreenBeforeScanner = AppScreen.DOC_EDITOR
+                                        currentScreen = AppScreen.SCANNER
+                                    },
+                                    onSave = { doc ->
+                                        val wasEditing = editingDocumentId != null
+                                        viewModel.saveDocument(doc) { savedId ->
+                                            viewingDocumentId = savedId
+                                            editingDocumentId = null
+                                            preselectedCategoryId = null
                                             pendingScanPath = null
                                             pendingScanOcr = null
                                             pendingScanPdf = null
-                                        },
-                                        onOpenScannerForSide = { side ->
-                                            pendingScanSide = side
-                                            previousScreenBeforeScanner = AppScreen.DOC_EDITOR
-                                            currentScreen = AppScreen.SCANNER
-                                        },
-                                        onSave = { doc ->
-                                            viewModel.saveDocument(doc) { savedId ->
-                                                viewingDocumentId = savedId
-                                                preselectedCategoryId = null
-                                                currentScreen = if (editingDocumentId != null) AppScreen.DOC_CARD_VIEW else AppScreen.DOCUMENTS
+                                            viewModel.setDocFilter(DocFilterMode.ALL)
+                                            viewModel.setMemberFilter(null)
+                                            viewModel.updateSearchQuery("")
+                                            if (categoryFilterId != null && categoryFilterId != doc.categoryId) {
+                                                viewModel.setCategoryFilter(doc.categoryId)
                                             }
-                                        },
-                                        onDelete = { doc ->
-                                            viewModel.deleteDocument(doc)
-                                            viewingDocumentId = null
-                                            preselectedCategoryId = null
-                                            currentScreen = AppScreen.DOCUMENTS
-                                        },
-                                        onBack = {
-                                            preselectedCategoryId = null
-                                            currentScreen = if (editingDocumentId != null && viewingDocumentId == editingDocumentId) {
-                                                AppScreen.DOC_CARD_VIEW
-                                            } else {
-                                                AppScreen.DOCUMENTS
-                                            }
-                                        },
-                                        onShowToast = { viewModel.showToast(it) },
-                                        contentPadding = innerPadding
-                                    )
-                                }
+                                            currentScreen = if (wasEditing) AppScreen.DOC_CARD_VIEW else AppScreen.DOCUMENTS
+                                        }
+                                    },
+                                    onDelete = { doc ->
+                                        viewModel.deleteDocument(doc)
+                                        viewingDocumentId = null
+                                        editingDocumentId = null
+                                        preselectedCategoryId = null
+                                        currentScreen = AppScreen.DOCUMENTS
+                                    },
+                                    onBack = {
+                                        val backToCard = editingDocumentId != null && viewingDocumentId == editingDocumentId
+                                        editingDocumentId = null
+                                        preselectedCategoryId = null
+                                        viewModel.clearEditorDraft()
+                                        pendingScanPath = null
+                                        pendingScanOcr = null
+                                        pendingScanPdf = null
+                                        currentScreen = if (backToCard) AppScreen.DOC_CARD_VIEW else AppScreen.DOCUMENTS
+                                    },
+                                    onShowToast = { viewModel.showToast(it) },
+                                    contentPadding = innerPadding
+                                )
                             }
+                        }
 
-                            AppScreen.SCANNER -> ScannerScreen(
+                        AppScreen.SCANNER -> {
+                            val documents by viewModel.documents.collectAsStateWithLifecycle()
+                            val categories by viewModel.categories.collectAsStateWithLifecycle()
+                            val editorDraft by viewModel.editorDraft.collectAsStateWithLifecycle()
+                            val scanCatId = editorDraft?.categoryId ?: editingDocumentId?.let { id -> documents.find { it.id == id }?.categoryId } ?: preselectedCategoryId
+                            val scanCatKey = categories.find { it.id == scanCatId }?.key.orEmpty()
+                            ScannerScreen(
                                 scanSide = pendingScanSide,
+                                categoryKey = scanCatKey,
                                 repository = viewModel.repository,
                                 onResultSaved = { imgPath, side, ocr, pdf ->
                                     pendingScanPath = imgPath
@@ -534,7 +607,7 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                     pendingScanPdf = pdf
                                     currentScreen = previousScreenBeforeScanner
                                 },
-                                onBack = { currentScreen = AppScreen.DOCUMENTS },
+                                onBack = { currentScreen = if (previousScreenBeforeScanner == AppScreen.DOC_EDITOR && editorDraft != null) AppScreen.DOC_EDITOR else AppScreen.DOCUMENTS },
                                 contentPadding = innerPadding
                             )
                         }
@@ -542,6 +615,12 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                 }
             }
         }
+    }
+
+    if (needsBackdrop) {
+        LiquidGlassBackdrop { shellContent() }
+    } else {
+        Box(modifier = Modifier.fillMaxSize()) { shellContent() }
     }
 
     shareTarget?.let { target ->

@@ -64,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -72,6 +73,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.local.DocumentEntity
 import com.example.data.local.FamilyMemberEntity
@@ -100,9 +102,13 @@ fun FamilyScreen(
     contentPadding: PaddingValues
 ) {
     val s = LocalAppStrings.current
+    val context = LocalContext.current
     var editingMember by remember { mutableStateOf<FamilyMemberEntity?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var memberToDelete by remember { mutableStateOf<FamilyMemberEntity?>(null) }
+    val docCountsByMember = remember(documents) {
+        documents.groupingBy { it.memberId }.eachCount()
+    }
 
     Box(modifier = Modifier.fillMaxSize().padding(contentPadding)) {
         LazyColumn(
@@ -166,13 +172,18 @@ fun FamilyScreen(
                 }
             } else {
                 items(members, key = { it.id }) { member ->
-                    val docCount = documents.count { it.memberId == member.id }
-                    val age = NepaliCalendar.calculateAge(member.dobAdIso)
-                    val birthdayInfo = NepaliCalendar.nextBirthdayInfo(
-                        dobAdIso = member.dobAdIso,
-                        dobBsIso = member.dobBsIso,
-                        useBs = useBsForBirthdays || member.dobInputMode == "BS"
-                    )
+                    val docCount = docCountsByMember[member.id] ?: 0
+                    val age = remember(member.dobAdIso) { NepaliCalendar.calculateAge(member.dobAdIso) }
+                    val birthdayInfo = remember(member.dobAdIso, member.dobBsIso, useBsForBirthdays, member.dobInputMode) {
+                        NepaliCalendar.nextBirthdayInfo(
+                            dobAdIso = member.dobAdIso,
+                            dobBsIso = member.dobBsIso,
+                            useBs = useBsForBirthdays || member.dobInputMode == "BS"
+                        )
+                    }
+                    val profileFile = remember(member.profilePhotoPath) {
+                        member.profilePhotoPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+                    }
                     GlassCard(
                         onClick = { onOpenMemberDocuments(member.id) },
                         contentPadding = PaddingValues(16.dp)
@@ -190,9 +201,16 @@ fun FamilyScreen(
                                     .border(2.dp, CrimsonPrimary.copy(alpha = 0.25f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (!member.profilePhotoPath.isNullOrBlank() && File(member.profilePhotoPath).exists()) {
+                                if (profileFile != null) {
+                                    val avatarReq = remember(profileFile.path) {
+                                        ImageRequest.Builder(context)
+                                            .data(profileFile)
+                                            .size(192)
+                                            .crossfade(false)
+                                            .build()
+                                    }
                                     AsyncImage(
-                                        model = File(member.profilePhotoPath),
+                                        model = avatarReq,
                                         contentDescription = member.fullName,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()

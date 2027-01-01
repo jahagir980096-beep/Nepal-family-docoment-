@@ -23,11 +23,11 @@
 - **Nepali Document Categories & Dual/Single Sides**
   - **Double-sided (Front + Back):** Citizenship, Passport (Bio + Address Page), Driving License, Lalpurja, Marriage Certificate, Work Permit, Residence Permit, Educational Certificates, Medical, Insurance, Other.
   - **Single-sided:** National ID (NID), Voter ID, PAN Card, Birth Certificate, Visa, Mark Sheet.
-- **Digital ID Card + Offline QR Code** — Clean Nagarik-style card viewer with scannable offline QR codes, one-line copyable summary, and direct Share/Copy controls.
+- **Digital ID Card + Offline QR Code** — Clean Nagarik-style card viewer showing full uncropped HD document scans with tap-to-zoom fullscreen viewer, scannable offline QR codes, one-line copyable summary, and direct Share/WhatsApp/Copy controls.
 - **Multi-Person Category Lists** — Open any category (Citizenship, National ID, Passport, Birth Certificate, Certificates, etc.) to view every saved person in a clean list with quick **Open**, **Copy Text**, and **Share** actions.
 - **Nepal Bank Accounts & Digital Wallets** — Save multiple bank accounts with logos for all 20 Class 'A' commercial banks, major development banks, and digital wallets (eSewa, Khalti, IME Pay, ConnectIPS, PrabhuPAY, Fonepay). Includes custom logo upload, optional Fonepay/bank QR attachment, one-tap **Copy Details**, and direct **Send / Share**.
-- **Camera Scanner & Offline OCR** — CameraX document scanner with front/back camera switch and offline ML Kit OCR supporting both **English** and **Devanagari (Nepali)** text with auto-fill for document fields.
-- **Encrypted Backup & Restore (`.nvault`)** — AES-256-GCM password-protected backups with SHA-256 integrity verification and automatic local backups.
+- **Camera Scanner & Offline OCR** — Fast CameraX document scanner with auto-straighten, perspective warp, Magic Color / B&W filters, front/back camera switch, and offline ML Kit OCR supporting both **English** and **Devanagari (Nepali)** text with dual-side sections.
+- **Encrypted Backup & Restore (`.nvault`)** — AES-256-GCM password-protected backups saved to visible `Downloads/NepaliFamilyDocuments/`, sent directly to your **Gmail**, or saved directly to **Google Drive** / any folder with SHA-256 verification.
 - **Local Reminders** — WorkManager alerts for document expiry (30/15/7/5/1/0 days) and family birthdays (7/1/0 days).
 - **Bilingual UI** — Instant English and Nepali (Unicode) language switching.
 
