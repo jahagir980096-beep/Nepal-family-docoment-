@@ -588,22 +588,24 @@ fun DocumentsScreen(
                             )
                         }
 
-                        val copyableText = remember(doc, item.memberName) {
-                            buildString {
-                                val single = listOfNotNull(
-                                    primaryTitle,
-                                    doc.documentNumber.takeIf { it.isNotBlank() },
-                                    (doc.issueDateBsIso ?: doc.issueDateAdIso)?.takeIf { it.isNotBlank() }?.let { "Iss:$it" },
-                                    (doc.expiryDateBsIso ?: doc.expiryDateAdIso)?.takeIf { it.isNotBlank() }?.let { "Exp:$it" },
-                                    doc.issuingAuthority.takeIf { it.isNotBlank() },
-                                    doc.notes.takeIf { it.isNotBlank() }
-                                ).joinToString(" • ")
-                                append(single)
-                                if (doc.ocrText.isNotBlank()) {
-                                    appendLine()
-                                    append(doc.ocrText)
-                                }
-                            }
+                        val copyableText = remember(doc, item.memberName, item.categoryKey, s.isNepali) {
+                            com.example.scanner.OfflineOcrEngine.formatDocumentShareText(
+                                docName = doc.name,
+                                categoryName = if (s.isNepali) item.categoryNameNe else item.categoryNameEn,
+                                categoryKey = item.categoryKey,
+                                holderName = item.memberName,
+                                docNumber = doc.documentNumber,
+                                issueDateAdIso = doc.issueDateAdIso,
+                                issueDateBsIso = doc.issueDateBsIso,
+                                expiryDateAdIso = doc.expiryDateAdIso,
+                                expiryDateBsIso = doc.expiryDateBsIso,
+                                issuingAuthority = doc.issuingAuthority,
+                                notes = doc.notes,
+                                ocrText = doc.ocrText,
+                                hasExpiryDate = com.example.data.DocumentSideConfig.hasExpiryDate(item.categoryKey),
+                                isNepali = s.isNepali,
+                                includeRawOcr = false
+                            )
                         }
 
                         GlassCard(

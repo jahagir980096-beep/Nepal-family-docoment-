@@ -146,7 +146,13 @@ fun ScannerScreen(
     var filterMode by remember { mutableStateOf(ScanFilterMode.MAGIC_COLOR) }
 
     var ocrMode by remember {
-        mutableStateOf(if (categoryKey.equals("passport", ignoreCase = true)) OcrScriptMode.LATIN else OcrScriptMode.BOTH)
+        mutableStateOf(
+            when {
+                categoryKey.equals("passport", ignoreCase = true) -> OcrScriptMode.LATIN
+                categoryKey.equals("citizenship", ignoreCase = true) && scanSide.equals("FRONT", ignoreCase = true) -> OcrScriptMode.DEVANAGARI
+                else -> OcrScriptMode.BOTH
+            }
+        )
     }
     var ocrText by remember { mutableStateOf("") }
     var isOcrBusy by remember { mutableStateOf(false) }

@@ -127,7 +127,10 @@ fun DualDateField(
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
             placeholder = {
-                Text(if (mode == "BS") "e.g. 2054-05-15" else "e.g. 1997-08-31")
+                Text(
+                    text = if (mode == "BS") "YYYY-MM-DD (BS)" else "YYYY-MM-DD (AD)",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                )
             },
             supportingText = {
                 if (previewText.isNotBlank()) {

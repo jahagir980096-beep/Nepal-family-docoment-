@@ -71,8 +71,10 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
@@ -94,6 +96,8 @@ import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.StatusExpired
+import com.example.ui.theme.numberFamilyForContent
+import com.example.ui.theme.textFamilyForContent
 import com.example.util.LocalAppStrings
 import com.example.util.NepaliCalendar
 import com.example.util.QrCodeGenerator
@@ -137,23 +141,27 @@ fun DocumentCardViewScreen(
     var showShareDialog by remember { mutableStateOf(false) }
     var zoomedImage by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    val qrPayload = remember(doc, item.memberName, item.categoryNameEn, isBank) {
+    val qrPayload = remember(doc, item.memberName, item.categoryNameEn, item.categoryKey, sideSpec.hasExpiryDate, isBank, s.isNepali) {
         if (isBank) {
             BankAccountCodec.formatShareText(doc, item.memberName, isNepali = false)
         } else {
-            buildString {
-                appendLine(item.categoryNameEn)
-                appendLine("Document: ${doc.name}")
-                if (!item.memberName.isNullOrBlank()) appendLine("Holder: ${item.memberName}")
-                if (doc.documentNumber.isNotBlank()) appendLine("ID No: ${doc.documentNumber}")
-                if (!doc.issueDateBsIso.isNullOrBlank() || !doc.issueDateAdIso.isNullOrBlank()) {
-                    appendLine("Issued: ${NepaliCalendar.formatDualDate(doc.issueDateAdIso, doc.issueDateBsIso, false)}")
-                }
-                if (!doc.expiryDateBsIso.isNullOrBlank() || !doc.expiryDateAdIso.isNullOrBlank()) {
-                    appendLine("Expiry: ${NepaliCalendar.formatDualDate(doc.expiryDateAdIso, doc.expiryDateBsIso, false)}")
-                }
-                if (doc.issuingAuthority.isNotBlank()) appendLine("Authority: ${doc.issuingAuthority}")
-            }.trim()
+            com.example.scanner.OfflineOcrEngine.formatDocumentShareText(
+                docName = doc.name,
+                categoryName = item.categoryNameEn,
+                categoryKey = item.categoryKey,
+                holderName = item.memberName,
+                docNumber = doc.documentNumber,
+                issueDateAdIso = doc.issueDateAdIso,
+                issueDateBsIso = doc.issueDateBsIso,
+                expiryDateAdIso = doc.expiryDateAdIso,
+                expiryDateBsIso = doc.expiryDateBsIso,
+                issuingAuthority = doc.issuingAuthority,
+                notes = doc.notes,
+                ocrText = doc.ocrText,
+                hasExpiryDate = sideSpec.hasExpiryDate,
+                isNepali = false,
+                includeRawOcr = false
+            )
         }
     }
 
@@ -526,18 +534,29 @@ fun DocumentCardViewScreen(
             }
 
             // Clean Single-Line Metadata Table Card
-            val singleLineSummary = remember(doc, item.memberName, isBank) {
+            val parsedOcrMeta = remember(doc.ocrText) {
+                if (doc.ocrText.isNotBlank()) com.example.scanner.OfflineOcrEngine.parseSmartFields(doc.ocrText)
+                else com.example.scanner.ExtractedFields("")
+            }
+            val displayHolder = remember(item.memberName, parsedOcrMeta.detectedName, parsedOcrMeta.detectedNameNe, s.noHolderAssigned) {
+                item.memberName?.takeIf { it.isNotBlank() }
+                    ?: listOfNotNull(parsedOcrMeta.detectedName, parsedOcrMeta.detectedNameNe)
+                        .distinct()
+                        .joinToString(" / ")
+                        .ifBlank { s.noHolderAssigned }
+            }
+            val singleLineSummary = remember(doc, displayHolder, sideSpec.hasExpiryDate, isBank) {
                 if (isBank) {
                     BankAccountCodec.formatOneLineSummary(doc, item.memberName)
                 } else {
                     listOfNotNull(
                         doc.name.takeIf { it.isNotBlank() },
-                        item.memberName?.takeIf { it.isNotBlank() },
+                        displayHolder.takeIf { it != s.noHolderAssigned && it.isNotBlank() },
                         doc.documentNumber.takeIf { it.isNotBlank() },
                         (doc.issueDateBsIso ?: doc.issueDateAdIso)?.takeIf { it.isNotBlank() }?.let { "Iss: $it" },
-                        (doc.expiryDateBsIso ?: doc.expiryDateAdIso)?.takeIf { it.isNotBlank() }?.let { "Exp: $it" },
+                        if (sideSpec.hasExpiryDate) (doc.expiryDateBsIso ?: doc.expiryDateAdIso)?.takeIf { it.isNotBlank() }?.let { "Exp: $it" } else null,
                         doc.issuingAuthority.takeIf { it.isNotBlank() },
-                        doc.notes.takeIf { it.isNotBlank() }
+                        doc.notes.takeIf { it.isNotBlank() && !it.equals("Name: XX", ignoreCase = true) }
                     ).joinToString(" • ")
                 }
             }
@@ -556,16 +575,30 @@ fun DocumentCardViewScreen(
                         if (bankMeta.userNote.isNotBlank()) add(s.additionalNotes to bankMeta.userNote)
                     } else {
                         add(s.docName to doc.name)
-                        add(s.docHolder to (item.memberName ?: s.noHolderAssigned))
+                        add(s.docHolder to displayHolder)
                         if (doc.documentNumber.isNotBlank()) add(s.docNumber to doc.documentNumber)
+                        val dobRowText = when {
+                            !parsedOcrMeta.detectedDobBs.isNullOrBlank() || !parsedOcrMeta.detectedDobAd.isNullOrBlank() ->
+                                NepaliCalendar.formatDualDate(parsedOcrMeta.detectedDobAd, parsedOcrMeta.detectedDobBs, s.isNepali)
+                            !parsedOcrMeta.detectedDob.isNullOrBlank() -> parsedOcrMeta.detectedDob
+                            else -> ""
+                        }
+                        if (dobRowText.isNotBlank()) {
+                            add(s.dateOfBirth to dobRowText)
+                        }
                         if (!doc.issueDateAdIso.isNullOrBlank() || !doc.issueDateBsIso.isNullOrBlank()) {
                             add(s.issueDate to NepaliCalendar.formatDualDate(doc.issueDateAdIso, doc.issueDateBsIso, s.isNepali))
                         }
-                        if (!doc.expiryDateAdIso.isNullOrBlank() || !doc.expiryDateBsIso.isNullOrBlank()) {
+                        if (sideSpec.hasExpiryDate && (!doc.expiryDateAdIso.isNullOrBlank() || !doc.expiryDateBsIso.isNullOrBlank())) {
                             add(s.expiryDate to NepaliCalendar.formatDualDate(doc.expiryDateAdIso, doc.expiryDateBsIso, s.isNepali))
                         }
                         if (doc.issuingAuthority.isNotBlank()) add(s.issuingAuthority to doc.issuingAuthority)
-                        if (doc.notes.isNotBlank()) add(s.additionalNotes to doc.notes)
+                        if (!parsedOcrMeta.detectedAddress.isNullOrBlank()) {
+                            add(s.address to parsedOcrMeta.detectedAddress)
+                        }
+                        if (doc.notes.isNotBlank() && !doc.notes.equals("Name: XX", ignoreCase = true)) {
+                            add(s.additionalNotes to doc.notes)
+                        }
                     }
                 }
 
@@ -622,6 +655,13 @@ fun DocumentCardViewScreen(
                         }
                         if (sections.hasLabeledSections) {
                             if (sections.frontText.isNotBlank()) {
+                                val displayFront = remember(sections.frontText, item.categoryKey) {
+                                    com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
+                                        sections.frontText,
+                                        item.categoryKey,
+                                        isBackSide = false
+                                    )
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -635,23 +675,28 @@ fun DocumentCardViewScreen(
                                     )
                                     IconButton(
                                         onClick = {
-                                            ShareHelper.copyToClipboard(context, sideSpec.frontLabelEn, sections.frontText)
+                                            ShareHelper.copyToClipboard(context, sideSpec.frontLabelEn, displayFront)
                                             onShowToast(s.copiedToast)
                                         }
                                     ) {
                                         Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy Front", tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
                                     }
                                 }
-                                Text(
-                                    text = sections.frontText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                CompactDocumentTextCard(
+                                    text = displayFront,
+                                    accentColor = CrimsonPrimary,
+                                    bgTint = CrimsonSoft.copy(alpha = 0.28f)
                                 )
                             }
                             if (sections.backText.isNotBlank()) {
-                                Spacer(Modifier.height(8.dp))
-                                HorizontalDivider(color = CrimsonSoft, thickness = 1.dp)
-                                Spacer(Modifier.height(4.dp))
+                                val displayBack = remember(sections.backText, item.categoryKey) {
+                                    com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
+                                        sections.backText,
+                                        item.categoryKey,
+                                        isBackSide = true
+                                    )
+                                }
+                                Spacer(Modifier.height(10.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -665,26 +710,46 @@ fun DocumentCardViewScreen(
                                     )
                                     IconButton(
                                         onClick = {
-                                            ShareHelper.copyToClipboard(context, sideSpec.backLabelEn, sections.backText)
+                                            ShareHelper.copyToClipboard(context, sideSpec.backLabelEn, displayBack)
                                             onShowToast(s.copiedToast)
                                         }
                                     ) {
                                         Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy Back", tint = Color(0xFF1E3A8A), modifier = Modifier.size(16.dp))
                                     }
                                 }
-                                Text(
-                                    text = sections.backText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                CompactDocumentTextCard(
+                                    text = displayBack,
+                                    accentColor = Color(0xFF1E3A8A),
+                                    bgTint = Color(0xFF1E3A8A).copy(alpha = 0.05f)
                                 )
                             }
                         } else {
-                            Text(s.ocrTitle, style = MaterialTheme.typography.labelMedium, color = CrimsonPrimary, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = doc.ocrText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            val displaySingle = remember(doc.ocrText, item.categoryKey) {
+                                com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
+                                    doc.ocrText,
+                                    item.categoryKey,
+                                    isBackSide = false
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(s.ocrTitle, style = MaterialTheme.typography.labelMedium, color = CrimsonPrimary, fontWeight = FontWeight.Bold)
+                                IconButton(
+                                    onClick = {
+                                        ShareHelper.copyToClipboard(context, s.ocrTitle, displaySingle)
+                                        onShowToast(s.copiedToast)
+                                    }
+                                ) {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = s.copyAll, tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            CompactDocumentTextCard(
+                                text = displaySingle,
+                                accentColor = CrimsonPrimary,
+                                bgTint = CrimsonSoft.copy(alpha = 0.25f)
                             )
                         }
                     }
@@ -705,6 +770,13 @@ fun DocumentCardViewScreen(
             pdfPath = doc.pdfPath,
             ocrText = doc.ocrText,
             repository = repository,
+            categoryKey = item.categoryKey,
+            issueDateAdIso = doc.issueDateAdIso,
+            issueDateBsIso = doc.issueDateBsIso,
+            expiryDateAdIso = if (sideSpec.hasExpiryDate) doc.expiryDateAdIso else null,
+            expiryDateBsIso = if (sideSpec.hasExpiryDate) doc.expiryDateBsIso else null,
+            issuingAuthority = doc.issuingAuthority,
+            notes = doc.notes,
             onDismiss = { showShareDialog = false }
         )
     }
@@ -883,7 +955,7 @@ private fun DocumentSideCard(
                         )
                         Text(
                             text = doc.documentNumber.ifBlank { "—" },
-                            fontFamily = JetBrainsMonoFamily,
+                            fontFamily = numberFamilyForContent(doc.documentNumber),
                             style = MaterialTheme.typography.titleMedium,
                             color = CrimsonPrimary,
                             fontWeight = FontWeight.SemiBold,
@@ -904,15 +976,17 @@ private fun DocumentSideCard(
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(s.expiryDate, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(
-                                text = doc.expiryDateBsIso ?: doc.expiryDateAdIso ?: s.noExpiry,
-                                fontFamily = JetBrainsMonoFamily,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (item.status == DocumentStatus.EXPIRED) StatusExpired else MaterialTheme.colorScheme.onSurface
-                            )
+                        if (DocumentSideConfig.hasExpiryDate(item.categoryKey)) {
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(s.expiryDate, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = doc.expiryDateBsIso ?: doc.expiryDateAdIso ?: s.noExpiry,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (item.status == DocumentStatus.EXPIRED) StatusExpired else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                 }
@@ -1088,5 +1162,132 @@ private fun InfoRow(label: String, value: String) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+/**
+ * Renders extracted document text in a clean, compact, official card-style layout
+ * matching real Nepali certificates (compact single-line top header, small clean font,
+ * paired Label: Value rows instead of a long messy vertical dump).
+ */
+@Composable
+private fun CompactDocumentTextCard(
+    text: String,
+    accentColor: Color,
+    bgTint: Color
+) {
+    val lines = remember(text) { text.lines().map { it.trim() }.filter { it.isNotBlank() } }
+    val fontFamily = remember(text) { textFamilyForContent(text) }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = bgTint,
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.22f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            lines.forEachIndexed { idx, line ->
+                val isOfficialHeader = (idx <= 1 && !line.contains(":")) && (
+                    line.contains("नेपाल सरकार") ||
+                        line.contains("नेपाली नागरिकताको प्रमाणपत्र") ||
+                        line.contains("Citizenship Certificate", ignoreCase = true)
+                    )
+
+                if (isOfficialHeader) {
+                    Text(
+                        text = line,
+                        fontFamily = fontFamily,
+                        fontSize = if (idx == 0) 10.5.sp else 12.sp,
+                        lineHeight = if (idx == 0) 14.sp else 16.sp,
+                        fontWeight = if (idx == 0) FontWeight.Medium else FontWeight.Bold,
+                        color = accentColor,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (idx == 1 || (idx == 0 && lines.getOrNull(1)?.contains(":") == true)) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 3.dp),
+                            color = accentColor.copy(alpha = 0.18f),
+                            thickness = 0.8.dp
+                        )
+                    }
+                } else if (line.contains("|") && line.contains(":")) {
+                    // Compact 2-column paired row (e.g. "ना.प्र.नं.: ०६-... | ना.कि.: वंशज")
+                    val segments = line.split("|").map { it.trim() }.filter { it.isNotBlank() }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        segments.forEach { seg ->
+                            val k = seg.substringBefore(":").trim()
+                            val v = seg.substringAfter(":", "").trim()
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "$k:",
+                                    fontFamily = fontFamily,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = v,
+                                    fontFamily = fontFamily,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                } else if (line.contains(":")) {
+                    val k = line.substringBefore(":").trim()
+                    val v = line.substringAfter(":").trim()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = "$k:",
+                            fontFamily = fontFamily,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = v,
+                            fontFamily = fontFamily,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else {
+                    Text(
+                        text = line,
+                        fontFamily = fontFamily,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 }

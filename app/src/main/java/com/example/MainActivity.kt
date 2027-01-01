@@ -633,6 +633,13 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
             pdfPath = target.document.pdfPath,
             ocrText = target.document.ocrText,
             repository = viewModel.repository,
+            categoryKey = target.categoryKey,
+            issueDateAdIso = target.document.issueDateAdIso,
+            issueDateBsIso = target.document.issueDateBsIso,
+            expiryDateAdIso = target.document.expiryDateAdIso,
+            expiryDateBsIso = target.document.expiryDateBsIso,
+            issuingAuthority = target.document.issuingAuthority,
+            notes = target.document.notes,
             onDismiss = { shareTarget = null }
         )
     }

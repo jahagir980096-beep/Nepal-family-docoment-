@@ -230,4 +230,162 @@ class ExampleRobolectricTest {
         )
         assertEquals(com.example.util.OpenUpdateResult.FAILED, result)
     }
+
+    @Test
+    fun `nepali citizenship ocr strips latin gibberish and extracts real name dob issue date and share details`() {
+        val rawLatinGarbage = """
+            I. U. 4. : o6-0-c3-02\9&l9
+            GHRTT:
+            XXX
+            ferf: y
+            HI. 9.Ä: 8CER9/406RG
+            HL. 4. Å.: XXX
+            HI. fo.: XXX
+        """.trimIndent()
+
+        val rawNepaliFront = """
+            ना. प्र.नं. : ०६-०१-८३-०१७६७
+            जिल्ला प्रशासन कायालय सुनसरी
+            नेपाली नागरिकताको प्रमाणपत्र
+            नाम,थर:
+            जन्मस्थान:;
+            नेपाल सरकार
+            गह मन्त्रालय
+            स्थायी बासस्थान:
+            जन्म मिति
+            बाबुको नाम,थर:
+            ठेगुना
+            कस्कनम,थर:
+            समिर अहमद
+            जिल्ला: सुनसरी
+            न.पा.: दुहवी
+            प्रदेश: कोशी जिल्ला: सुनसरी
+            साल: २०६४ महिना: ०६
+            मिकाइल मिया
+            दुहवी न.पा., सुनसरी
+            मैहरुन खातुन
+            दुहवी न.पा.-४ सुनसरी
+            पति पत्नीको नाम,थर: XX४
+            ठेगाना;
+            गते ११
+            धस्न सरका
+            गहन् ा
+            पशाषद
+            तसरी हुनर
+            जिल् ा
+            लिङ्ग: पुरुष
+            वडा नं.: ४
+            का
+            ना. प्र. नं.: ४८६९७/१०६९७
+            ना. कि.: वंशज
+            ना. प्र. नं. : ०६-०१-७०-०५७८३
+            ना. प्र. नं.: XXX
+        """.trimIndent()
+
+        val cleanedFront = OfflineOcrEngine.mergeEnglishAndNepali(rawNepaliFront, rawLatinGarbage)
+        assertFalse("Must drop Latin gibberish I. U. 4.", cleanedFront.contains("I. U. 4."))
+        assertFalse("Must drop European diacritics Ä/Å", cleanedFront.contains("Ä") || cleanedFront.contains("Å"))
+        assertFalse("Must drop GHRTT gibberish", cleanedFront.contains("GHRTT"))
+        assertFalse("Must drop stamp noise धस्न सरका", cleanedFront.contains("धस्न सरका"))
+        assertFalse("Must drop crossed-out XX४", cleanedFront.contains("XX४"))
+        assertTrue("Must keep real Nepali name समिर अहमद", cleanedFront.contains("समिर अहमद"))
+        assertTrue("Must normalize कार्यालय", cleanedFront.contains("जिल्ला प्रशासन कार्यालय सुनसरी"))
+
+        val rawBack = """
+            Citizenship Certificate No.: 06-01-83-01767
+            Full Nanme:
+            Date of Birth(AD):
+            Place of Birth:
+            Permanent Address:
+            SAMIR AHAMAD
+            Year: 2007
+            Month: 09
+            Day: 28
+            District: Sunsari
+            Municipality Duhabi
+            Province:Koshi District: Sunsari
+            Sex: Male
+            Ward No.: 4
+            प्रमाणपत्र दिने अधिकारीको
+            दस्तखतः
+            नामः सन्तोष पोखरेल
+            दर्जा: प्रशासकीय अधिकृत
+            मिति: २०८३-०२-०६
+        """.trimIndent()
+
+        val mergedBoth = OfflineOcrEngine.mergeSideOcrText(
+            existingText = OfflineOcrEngine.mergeSideOcrText("", "FRONT", cleanedFront, true, "citizenship"),
+            side = "BACK",
+            newSideText = OfflineOcrEngine.cleanOcrOutput(rawBack, allowLatin = true),
+            isDoubleSided = true,
+            categoryKey = "citizenship"
+        )
+
+        val fields = OfflineOcrEngine.parseSmartFields(mergedBoth)
+        assertEquals("06-01-83-01767", fields.documentNumber)
+        assertEquals("SAMIR AHAMAD", fields.detectedName)
+        assertEquals("समिर अहमद", fields.detectedNameNe)
+        assertEquals("2007-09-28", fields.detectedDobAd)
+        assertEquals("2064-06-11", fields.detectedDobBs)
+        assertEquals("2083-02-06", fields.detectedIssueDate)
+        assertEquals("जिल्ला प्रशासन कार्यालय सुनसरी", fields.detectedAuthority)
+        assertTrue("Address should contain Duhabi and Sunsari", fields.detectedAddress.orEmpty().contains("Duhabi") && fields.detectedAddress.orEmpty().contains("Sunsari"))
+
+        // Expiry date rules for Nepal documents
+        assertFalse("Citizenship never expires", com.example.data.DocumentSideConfig.hasExpiryDate("citizenship"))
+        assertFalse("National ID never expires", com.example.data.DocumentSideConfig.hasExpiryDate("national_id"))
+        assertFalse("PAN Card never expires", com.example.data.DocumentSideConfig.hasExpiryDate("pan_card"))
+        assertFalse("Birth Certificate never expires", com.example.data.DocumentSideConfig.hasExpiryDate("birth_cert"))
+        assertFalse("Marriage Certificate never expires", com.example.data.DocumentSideConfig.hasExpiryDate("marriage_cert"))
+        assertFalse("Voter ID never expires", com.example.data.DocumentSideConfig.hasExpiryDate("voter_id"))
+        assertTrue("Passport expires", com.example.data.DocumentSideConfig.hasExpiryDate("passport"))
+        assertTrue("Driving License expires", com.example.data.DocumentSideConfig.hasExpiryDate("driving_license"))
+        assertTrue("Visa expires", com.example.data.DocumentSideConfig.hasExpiryDate("visa"))
+
+        // Full details share text must contain Full Name, Citizenship No, DOB, Address, Issue Date, Authority (and NO expiry!)
+        val shareText = OfflineOcrEngine.formatDocumentShareText(
+            docName = "Nepali Citizenship Certificate",
+            categoryKey = "citizenship",
+            holderName = null,
+            docNumber = fields.documentNumber.orEmpty(),
+            issuingAuthority = fields.detectedAuthority.orEmpty(),
+            ocrText = mergedBoth,
+            hasExpiryDate = false,
+            isNepali = false
+        )
+        assertTrue("Share text must include English name", shareText.contains("SAMIR AHAMAD"))
+        assertTrue("Share text must include Nepali name", shareText.contains("समिर अहमद"))
+        assertTrue("Share text must include Citizenship No", shareText.contains("06-01-83-01767"))
+        assertTrue("Share text must include DOB", shareText.contains("2007") || shareText.contains("2064"))
+        assertTrue("Share text must include Issue Date", shareText.contains("2083"))
+        assertTrue("Share text must include Authority", shareText.contains("जिल्ला प्रशासन कार्यालय सुनसरी"))
+        assertFalse("Share text for Citizenship must NOT contain Expiry", shareText.contains("Expiry Date"))
+
+        // Compact official certificate card layout checks (single-line header, <= 10 compact lines)
+        val compactFront = com.example.scanner.CitizenshipCardFormatter.formatFrontCompact(rawNepaliFront)
+        val frontLines = compactFront.lines()
+        assertTrue("Compact front must start with single-line Nepal Sarkar header", frontLines.first().startsWith("नेपाल सरकार • गृह मन्त्रालय"))
+        assertTrue("Compact front should be short and neat (<= 10 lines)", frontLines.size <= 10)
+        assertTrue("Compact front keeps holder name", compactFront.contains("समिर अहमद"))
+        assertTrue("Compact front keeps father name", compactFront.contains("मिकाइल मिया"))
+        assertTrue("Compact front keeps mother name", compactFront.contains("मैहरुन खातुन"))
+        assertTrue("Compact front keeps Nepali citizenship number", compactFront.contains("०६-०१-८३-०१७६७"))
+
+        val compactBack = com.example.scanner.CitizenshipCardFormatter.formatBackCompact(rawBack)
+        assertTrue("Compact back keeps English name", compactBack.contains("SAMIR AHAMAD"))
+        assertTrue("Compact back keeps issue date", compactBack.contains("२०८३-०२-०६"))
+        assertTrue("Compact back keeps officer", compactBack.contains("सन्तोष पोखरेल"))
+        assertTrue("Compact back is compact (<= 8 lines)", compactBack.lines().size <= 8)
+
+        // Idempotent formatting + round-trip field parsing on compact saved output
+        assertEquals(compactFront, com.example.scanner.CitizenshipCardFormatter.formatFrontCompact(compactFront))
+        assertEquals(compactBack, com.example.scanner.CitizenshipCardFormatter.formatBackCompact(compactBack))
+        val roundTrip = OfflineOcrEngine.parseSmartFields("$compactFront\n\n$compactBack")
+        assertEquals("06-01-83-01767", roundTrip.documentNumber)
+        assertEquals("SAMIR AHAMAD", roundTrip.detectedName)
+        assertEquals("समिर अहमद", roundTrip.detectedNameNe)
+        assertTrue("Round-trip gender should include Male", roundTrip.detectedGender.orEmpty().contains("Male"))
+        assertEquals("2083-02-06", roundTrip.detectedIssueDate)
+        assertEquals("जिल्ला प्रशासन कार्यालय सुनसरी", roundTrip.detectedAuthority)
+    }
 }
