@@ -82,6 +82,17 @@ jobs:
               -PUPDATE_REPO_SLUG="$UPDATE_REPO_SLUG"
             APK_SRC="app/build/outputs/apk/release/app-release.apk"
           else
+            if [ ! -f "${{ github.workspace }}/debug.keystore" ]; then
+              keytool -genkeypair -noprompt \
+                -keystore "${{ github.workspace }}/debug.keystore" \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
             ./gradlew assembleDebug \
               -PAPP_VERSION_NAME="$APP_VERSION_NAME" \
               -PAPP_VERSION_CODE="$APP_VERSION_CODE" \
