@@ -1,0 +1,123 @@
+name: Public Release & APK Build
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Release version name (e.g., 1.0.1)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Compute automatic version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.version_name }}" ]; then
+            RAW_VER="${{ github.event.inputs.version_name }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW_VER="${GITHUB_REF_NAME#v}"
+          else
+            RAW_VER="1.0.${{ github.run_number }}"
+          fi
+          RAW_VER="${RAW_VER#v}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "${RAW_VER//[^0-9.]/}"
+          MAJOR=${MAJOR:-1}
+          MINOR=${MINOR:-0}
+          PATCH=${PATCH:-0}
+          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          if [ "$VERSION_CODE" -lt 1 ]; then VERSION_CODE=1; fi
+          echo "name=$MAJOR.$MINOR.$PATCH" >> "$GITHUB_OUTPUT"
+          echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "tag=v$MAJOR.$MINOR.$PATCH" >> "$GITHUB_OUTPUT"
+
+      - name: Decode release keystore if configured
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
+            echo "has_release_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_release_key=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Release APK (signed) or installable APK fallback
+        env:
+          APP_VERSION_NAME: ${{ steps.version.outputs.name }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.code }}
+          UPDATE_REPO_SLUG: ${{ github.repository }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          if [ "${{ steps.signing.outputs.has_release_key }}" = "true" ]; then
+            ./gradlew assembleRelease \
+              -PAPP_VERSION_NAME="$APP_VERSION_NAME" \
+              -PAPP_VERSION_CODE="$APP_VERSION_CODE" \
+              -PUPDATE_REPO_SLUG="$UPDATE_REPO_SLUG"
+            APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          else
+            ./gradlew assembleDebug \
+              -PAPP_VERSION_NAME="$APP_VERSION_NAME" \
+              -PAPP_VERSION_CODE="$APP_VERSION_CODE" \
+              -PUPDATE_REPO_SLUG="$UPDATE_REPO_SLUG"
+            APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          fi
+          OUT_APK="NepaliFamilyDocuments-${{ steps.version.outputs.tag }}.apk"
+          cp "$APK_SRC" "$OUT_APK"
+          sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
+          echo "APK_FILE=$OUT_APK" >> "$GITHUB_ENV"
+          echo "APK_SHA=$(awk '{print $1}' "${OUT_APK}.sha256")" >> "$GITHUB_ENV"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NepaliFamilyDocuments-${{ steps.version.outputs.tag }}
+          path: |
+            ${{ env.APK_FILE }}
+            ${{ env.APK_FILE }}.sha256
+
+      - name: Publish Public GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Nepali Family Documents ${{ steps.version.outputs.tag }}
+          draft: false
+          prerelease: false
+          make_latest: true
+          body: |
+            Public release APK for **Nepali Family Documents** `${{ steps.version.outputs.tag }}`.
+
+            - **Version Name:** `${{ steps.version.outputs.name }}`
+            - **Version Code:** `${{ steps.version.outputs.code }}`
+            - **SHA-256:** `${{ env.APK_SHA }}`
+            - **Signed Release Key:** `${{ steps.signing.outputs.has_release_key }}`
+            - **Created by:** Jahagir (+9779800961009)
+          files: |
+            ${{ env.APK_FILE }}
+            ${{ env.APK_FILE }}.sha256

@@ -1,0 +1,374 @@
+package com.example.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.example.ui.DocumentStatus
+import com.example.ui.theme.CrimsonBright
+import com.example.ui.theme.CrimsonPrimary
+import com.example.ui.theme.CrimsonSoft
+import com.example.ui.theme.GlassBorderLight
+import com.example.ui.theme.GlassBorderSubtle
+import com.example.ui.theme.GlassWhiteSurface
+import com.example.ui.theme.PearlBackground
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.StatusBirthday
+import com.example.ui.theme.StatusBirthdayBg
+import com.example.ui.theme.StatusExpired
+import com.example.ui.theme.StatusExpiredBg
+import com.example.ui.theme.StatusExpiring
+import com.example.ui.theme.StatusExpiringBg
+import com.example.ui.theme.StatusValid
+import com.example.ui.theme.StatusValidBg
+
+/**
+ * Full-screen luminous Liquid Glass backdrop featuring soft pearl white canvas
+ * and translucent Nepal Crimson radial refraction orbs.
+ */
+@Composable
+fun LiquidGlassBackdrop(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(PearlBackground)
+            .drawBehind {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFFFFFFFF),
+                            Color(0xFFFCF4F4),
+                            Color(0xFFF9F1F1)
+                        )
+                    )
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0x28D32F2F), Color.Transparent),
+                        center = Offset(size.width * 0.92f, size.height * 0.08f),
+                        radius = size.width * 0.65f
+                    ),
+                    radius = size.width * 0.65f,
+                    center = Offset(size.width * 0.92f, size.height * 0.08f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0x18B71C1C), Color.Transparent),
+                        center = Offset(size.width * 0.06f, size.height * 0.72f),
+                        radius = size.width * 0.62f
+                    ),
+                    radius = size.width * 0.62f,
+                    center = Offset(size.width * 0.06f, size.height * 0.72f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0xFFFFFFFF), Color.Transparent),
+                        center = Offset(size.width * 0.3f, size.height * 0.2f),
+                        radius = size.width * 0.5f
+                    ),
+                    radius = size.width * 0.5f,
+                    center = Offset(size.width * 0.3f, size.height * 0.2f)
+                )
+            },
+        content = content
+    )
+}
+
+/**
+ * Translucent frosted Liquid Glass card with specular white top edge and subtle crimson rim.
+ */
+@Composable
+fun GlassCard(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(24.dp),
+    containerColor: Color = GlassWhiteSurface,
+    elevation: Dp = 6.dp,
+    borderColor: Color = GlassBorderSubtle,
+    contentPadding: PaddingValues = PaddingValues(16.dp),
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val specularBorder = Brush.linearGradient(
+        colors = listOf(
+            PureWhite.copy(alpha = 0.95f),
+            borderColor,
+            PureWhite.copy(alpha = 0.55f)
+        )
+    )
+    val baseModifier = modifier
+        .shadow(
+            elevation = elevation,
+            shape = shape,
+            ambientColor = CrimsonPrimary.copy(alpha = 0.12f),
+            spotColor = CrimsonPrimary.copy(alpha = 0.16f)
+        )
+        .clip(shape)
+        .background(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    PureWhite.copy(alpha = 0.94f),
+                    containerColor
+                )
+            )
+        )
+        .border(width = 1.dp, brush = specularBorder, shape = shape)
+
+    val clickableModifier = if (onClick != null) {
+        baseModifier.clickable(onClick = onClick)
+    } else {
+        baseModifier
+    }
+
+    Column(
+        modifier = clickableModifier.padding(contentPadding),
+        content = content
+    )
+}
+
+@Composable
+fun StatusPill(
+    label: String,
+    status: DocumentStatus,
+    modifier: Modifier = Modifier
+) {
+    val (bg, fg) = when (status) {
+        DocumentStatus.VALID, DocumentStatus.NO_EXPIRY -> StatusValidBg to StatusValid
+        DocumentStatus.EXPIRING_SOON -> StatusExpiringBg to StatusExpiring
+        DocumentStatus.EXPIRED -> StatusExpiredBg to StatusExpired
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = bg,
+        border = BorderStroke(1.dp, fg.copy(alpha = 0.25f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(fg)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = fg,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+fun BirthdayPill(
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = StatusBirthdayBg,
+        border = BorderStroke(1.dp, StatusBirthday.copy(alpha = 0.22f))
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = StatusBirthday,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+fun LanguageTogglePill(
+    isNepali: Boolean,
+    onToggle: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = PureWhite.copy(alpha = 0.90f),
+        border = BorderStroke(1.dp, GlassBorderSubtle),
+        shadowElevation = 2.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LangSegment(
+                text = "EN",
+                selected = !isNepali,
+                onClick = { onToggle("en") }
+            )
+            LangSegment(
+                text = "नेपाली",
+                selected = isNepali,
+                onClick = { onToggle("ne") }
+            )
+        }
+    }
+}
+
+@Composable
+private fun LangSegment(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val bg by animateColorAsState(
+        targetValue = if (selected) CrimsonPrimary else Color.Transparent,
+        animationSpec = spring(),
+        label = "langBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) PureWhite else CrimsonPrimary,
+        animationSpec = spring(),
+        label = "langFg"
+    )
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = fg,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+fun QuickActionGlassButton(
+    icon: ImageVector,
+    label: String,
+    accent: Color = CrimsonPrimary,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    GlassCard(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        elevation = 4.dp,
+        contentPadding = PaddingValues(vertical = 14.dp, horizontal = 8.dp),
+        onClick = onClick
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(accent.copy(alpha = 0.16f), CrimsonSoft.copy(alpha = 0.7f))
+                        )
+                    )
+                    .border(1.dp, GlassBorderLight, RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = accent,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+fun SectionHeader(
+    title: String,
+    trailingText: String? = null,
+    onTrailingClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            fontWeight = FontWeight.Bold
+        )
+        if (trailingText != null && onTrailingClick != null) {
+            Text(
+                text = trailingText,
+                style = MaterialTheme.typography.labelLarge,
+                color = CrimsonBright,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onTrailingClick)
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+            )
+        }
+    }
+}

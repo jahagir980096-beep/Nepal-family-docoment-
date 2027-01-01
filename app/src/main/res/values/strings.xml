@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Nepali Family Documents</string>
+    <string name="channel_expiry_name">Document Expiry Alerts</string>
+    <string name="channel_expiry_desc">Local reminders before family documents expire</string>
+    <string name="channel_birthday_name">Family Birthday Reminders</string>
+    <string name="channel_birthday_desc">Local reminders for upcoming family birthdays</string>
+</resources>

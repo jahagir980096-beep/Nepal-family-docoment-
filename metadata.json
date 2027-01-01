@@ -1,0 +1,6 @@
+{
+  "name": "Nepali Family Documents",
+  "description": "Offline-first encrypted vault for Nepali family documents, scanner with offline Devanagari & English OCR, BS/AD calendar, birthday & expiry reminders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

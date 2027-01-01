@@ -1,0 +1,560 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.DocFilterMode
+import com.example.ui.DocumentWithStatus
+import com.example.ui.VaultViewModel
+import com.example.ui.components.LiquidGlassBackdrop
+import com.example.ui.screens.BankAccountEditorScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DocumentCardViewScreen
+import com.example.ui.screens.DocumentEditorScreen
+import com.example.ui.screens.DocumentsScreen
+import com.example.ui.screens.FamilyScreen
+import com.example.ui.screens.PinLockScreen
+import com.example.ui.screens.ScannerScreen
+import com.example.ui.screens.ShareDocumentDialog
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.CrimsonPrimary
+import com.example.ui.theme.CrimsonSoft
+import com.example.ui.theme.NepaliFamilyDocsTheme
+import com.example.ui.theme.PureWhite
+import com.example.util.EnglishStrings
+import com.example.util.LocalAppStrings
+import com.example.util.NepaliStrings
+
+enum class AppScreen {
+    HOME, FAMILY, DOCUMENTS, SETTINGS, DOC_CARD_VIEW, DOC_EDITOR, SCANNER
+}
+
+private data class NavTab(
+    val screen: AppScreen,
+    val label: String,
+    val iconOutlined: ImageVector,
+    val iconFilled: ImageVector
+)
+
+class MainActivity : FragmentActivity() {
+
+    private val viewModel: VaultViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        setContent {
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val isUnlocked by viewModel.isUnlocked.collectAsStateWithLifecycle()
+            val hasRecovery by viewModel.hasRecovery.collectAsStateWithLifecycle()
+            val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+            val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
+            val isNepali = settings.languageCode == "ne"
+            val strings = if (isNepali) NepaliStrings else EnglishStrings
+
+            NepaliFamilyDocsTheme(isNepali = isNepali) {
+                CompositionLocalProvider(LocalAppStrings provides strings) {
+                    if (!isUnlocked) {
+                        PinLockScreen(
+                            isPinConfigured = settings.isPinConfigured,
+                            ownerName = settings.ownerName,
+                            biometricEnabled = settings.biometricEnabled,
+                            hasRecovery = hasRecovery,
+                            recoveryQuestionIndex = settings.recoveryQuestionIndex,
+                            githubRepoSlug = settings.githubRepoSlug,
+                            updateState = updateState,
+                            downloadState = downloadState,
+                            onCheckUpdates = { viewModel.checkForUpdates(it) },
+                            onDownloadUpdate = { url, tag -> viewModel.startUpdateDownload(url, tag) },
+                            onOpenDownloadedUpdate = { id, name -> viewModel.openDownloadedUpdate(id, name) },
+                            onLanguageChange = { viewModel.setLanguage(it) },
+                            onCreateAccount = { name, contact, pin, qIdx, ans ->
+                                viewModel.createAccountAndPin(name, contact, pin, qIdx, ans) {}
+                            },
+                            onContinueAsGuest = {
+                                viewModel.enterGuestMode()
+                            },
+                            onVerifyPin = { pin, cb ->
+                                viewModel.unlockWithPin(pin, cb)
+                            },
+                            onBiometricSuccess = {
+                                viewModel.unlockWithBiometric()
+                            },
+                            onRecoverPin = { ans, newPin, cb ->
+                                viewModel.verifyRecoveryAndResetPin(ans, newPin, cb)
+                            }
+                        )
+                    } else {
+                        VaultMainShell(viewModel = viewModel)
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        viewModel.onAppPaused()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.onAppResumed()
+    }
+}
+
+@Composable
+private fun VaultMainShell(viewModel: VaultViewModel) {
+    val s = LocalAppStrings.current
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val members by viewModel.members.collectAsStateWithLifecycle()
+    val categories by viewModel.categories.collectAsStateWithLifecycle()
+    val documents by viewModel.documents.collectAsStateWithLifecycle()
+    val enrichedDocuments by viewModel.enrichedDocuments.collectAsStateWithLifecycle()
+    val filteredDocuments by viewModel.filteredDocuments.collectAsStateWithLifecycle()
+    val summary by viewModel.dashboardSummary.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val docFilter by viewModel.docFilter.collectAsStateWithLifecycle()
+    val memberFilterId by viewModel.selectedMemberFilterId.collectAsStateWithLifecycle()
+    val categoryFilterId by viewModel.selectedCategoryFilterId.collectAsStateWithLifecycle()
+    val storageBytes by viewModel.storageBytes.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
+    val isGuestDemoMode by viewModel.isGuestDemoMode.collectAsStateWithLifecycle()
+    val toastMsg by viewModel.toastMessage.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(toastMsg) {
+        toastMsg?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearToast()
+        }
+    }
+
+    var currentScreen by remember { mutableStateOf(AppScreen.HOME) }
+    var previousScreenBeforeScanner by remember { mutableStateOf(AppScreen.DOC_EDITOR) }
+    var previousScreenBeforeCardView by remember { mutableStateOf(AppScreen.DOCUMENTS) }
+    var viewingDocumentId by remember { mutableStateOf<Long?>(null) }
+    var editingDocumentId by remember { mutableStateOf<Long?>(null) }
+    var preselectedCategoryId by remember { mutableStateOf<Long?>(null) }
+    var shareTarget by remember { mutableStateOf<DocumentWithStatus?>(null) }
+
+    var pendingScanPath by remember { mutableStateOf<String?>(null) }
+    var pendingScanSide by remember { mutableStateOf("FRONT") }
+    var pendingScanOcr by remember { mutableStateOf<String?>(null) }
+    var pendingScanPdf by remember { mutableStateOf<String?>(null) }
+
+    val navTabs = listOf(
+        NavTab(AppScreen.HOME, s.navHome, Icons.Outlined.Home, Icons.Filled.Home),
+        NavTab(AppScreen.FAMILY, s.navFamily, Icons.Outlined.Group, Icons.Filled.Group),
+        NavTab(AppScreen.DOCUMENTS, s.navDocuments, Icons.Outlined.Description, Icons.Filled.Description),
+        NavTab(AppScreen.SETTINGS, s.navSettings, Icons.Outlined.Settings, Icons.Filled.Settings)
+    )
+
+    val showChrome = currentScreen != AppScreen.DOC_EDITOR &&
+        currentScreen != AppScreen.SCANNER &&
+        currentScreen != AppScreen.DOC_CARD_VIEW
+
+    LiquidGlassBackdrop {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 600.dp
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (useRail && showChrome) {
+                    NavigationRail(
+                        containerColor = PureWhite.copy(alpha = 0.90f),
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+                    ) {
+                        navTabs.forEach { tab ->
+                            val selected = currentScreen == tab.screen
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = {
+                                    if (tab.screen == AppScreen.DOCUMENTS) {
+                                        viewModel.setCategoryFilter(null)
+                                    }
+                                    currentScreen = tab.screen
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.iconFilled else tab.iconOutlined,
+                                        contentDescription = tab.label
+                                    )
+                                },
+                                label = { Text(tab.label, maxLines = 1) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = CrimsonPrimary,
+                                    selectedTextColor = CrimsonPrimary,
+                                    indicatorColor = CrimsonSoft
+                                )
+                            )
+                        }
+                    }
+                }
+
+                Scaffold(
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    bottomBar = {
+                        if (!useRail && showChrome) {
+                            NavigationBar(
+                                containerColor = PureWhite.copy(alpha = 0.94f),
+                                windowInsets = WindowInsets.navigationBars,
+                                tonalElevation = 6.dp
+                            ) {
+                                navTabs.forEach { tab ->
+                                    val selected = currentScreen == tab.screen
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = {
+                                            if (tab.screen == AppScreen.DOCUMENTS) {
+                                                viewModel.setCategoryFilter(null)
+                                            }
+                                            currentScreen = tab.screen
+                                        },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) tab.iconFilled else tab.iconOutlined,
+                                                contentDescription = tab.label
+                                            )
+                                        },
+                                        label = { Text(tab.label, maxLines = 1) },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = CrimsonPrimary,
+                                            selectedTextColor = CrimsonPrimary,
+                                            indicatorColor = CrimsonSoft
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                ) { innerPadding ->
+                    AnimatedContent(
+                        targetState = currentScreen,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "screenTransition"
+                    ) { screen ->
+                        when (screen) {
+                            AppScreen.HOME -> DashboardScreen(
+                                summary = summary,
+                                categories = categories,
+                                documents = documents,
+                                ownerName = settings.ownerName,
+                                isNepali = s.isNepali,
+                                isGuestDemoMode = isGuestDemoMode,
+                                onLanguageChange = { viewModel.setLanguage(it) },
+                                onLockNow = { viewModel.lockVault() },
+                                onNavigateFamily = { currentScreen = AppScreen.FAMILY },
+                                onNavigateDocuments = { mode ->
+                                    viewModel.setDocFilter(mode)
+                                    viewModel.setMemberFilter(null)
+                                    viewModel.setCategoryFilter(null)
+                                    currentScreen = AppScreen.DOCUMENTS
+                                },
+                                onSelectCategory = { catId ->
+                                    viewModel.setCategoryFilter(catId)
+                                    viewModel.setMemberFilter(null)
+                                    viewModel.setDocFilter(DocFilterMode.ALL)
+                                    currentScreen = AppScreen.DOCUMENTS
+                                },
+                                onAddCategory = { en, ne -> viewModel.addCustomCategory(en, ne) },
+                                onNavigateScanner = {
+                                    editingDocumentId = null
+                                    preselectedCategoryId = null
+                                    pendingScanSide = "FRONT"
+                                    previousScreenBeforeScanner = AppScreen.DOC_EDITOR
+                                    currentScreen = AppScreen.SCANNER
+                                },
+                                onNavigateAddDoc = {
+                                    editingDocumentId = null
+                                    preselectedCategoryId = null
+                                    currentScreen = AppScreen.DOC_EDITOR
+                                },
+                                onOpenDocument = { id ->
+                                    viewingDocumentId = id
+                                    previousScreenBeforeCardView = AppScreen.HOME
+                                    currentScreen = AppScreen.DOC_CARD_VIEW
+                                },
+                                contentPadding = innerPadding
+                            )
+
+                            AppScreen.FAMILY -> FamilyScreen(
+                                members = members,
+                                documents = documents,
+                                repository = viewModel.repository,
+                                useBsForBirthdays = settings.useBsForBirthdays,
+                                onSaveMember = { viewModel.saveMember(it) },
+                                onDeleteMember = { viewModel.deleteMember(it) },
+                                onOpenMemberDocuments = { memberId ->
+                                    viewModel.setMemberFilter(memberId)
+                                    viewModel.setCategoryFilter(null)
+                                    viewModel.setDocFilter(DocFilterMode.ALL)
+                                    currentScreen = AppScreen.DOCUMENTS
+                                },
+                                contentPadding = innerPadding
+                            )
+
+                            AppScreen.DOCUMENTS -> DocumentsScreen(
+                                documents = filteredDocuments,
+                                members = members,
+                                categories = categories,
+                                searchQuery = searchQuery,
+                                activeFilter = docFilter,
+                                selectedMemberFilterId = memberFilterId,
+                                selectedCategoryFilterId = categoryFilterId,
+                                onSearchChange = { viewModel.updateSearchQuery(it) },
+                                onFilterChange = { viewModel.setDocFilter(it) },
+                                onMemberFilterChange = { viewModel.setMemberFilter(it) },
+                                onCategoryFilterChange = { viewModel.setCategoryFilter(it) },
+                                onBackFromCategory = {
+                                    viewModel.setCategoryFilter(null)
+                                    viewModel.updateSearchQuery("")
+                                    currentScreen = AppScreen.HOME
+                                },
+                                onAddCategory = { en, ne -> viewModel.addCustomCategory(en, ne) },
+                                onOpenDocument = { id ->
+                                    viewingDocumentId = id
+                                    previousScreenBeforeCardView = AppScreen.DOCUMENTS
+                                    currentScreen = AppScreen.DOC_CARD_VIEW
+                                },
+                                onShareDocument = { shareTarget = it },
+                                onAddDocument = {
+                                    editingDocumentId = null
+                                    preselectedCategoryId = categoryFilterId
+                                    currentScreen = AppScreen.DOC_EDITOR
+                                },
+                                onOpenScanner = {
+                                    editingDocumentId = null
+                                    preselectedCategoryId = categoryFilterId
+                                    pendingScanSide = "FRONT"
+                                    previousScreenBeforeScanner = AppScreen.DOC_EDITOR
+                                    currentScreen = AppScreen.SCANNER
+                                },
+                                onShowToast = { viewModel.showToast(it) },
+                                contentPadding = innerPadding
+                            )
+
+                            AppScreen.SETTINGS -> SettingsScreen(
+                                settings = settings,
+                                storageBytes = storageBytes,
+                                updateState = updateState,
+                                downloadState = downloadState,
+                                onLanguageChange = { viewModel.setLanguage(it) },
+                                onUpdateProfile = { name, contact -> viewModel.updateAccountProfile(name, contact) },
+                                onChangePin = { cur, newPin, cb -> viewModel.changePin(cur, newPin, cb) },
+                                onBiometricToggle = { viewModel.setBiometricEnabled(it) },
+                                onAutoLockChange = { viewModel.setAutoLockSeconds(it) },
+                                onLockNow = { viewModel.lockVault() },
+                                onExpiryNotifToggle = { viewModel.setExpiryNotificationsEnabled(it) },
+                                onBirthdayNotifToggle = { viewModel.setBirthdayNotificationsEnabled(it) },
+                                onUseBsBirthdaysToggle = { viewModel.setUseBsForBirthdays(it) },
+                                onCheckAlertsNow = {
+                                    viewModel.triggerRemindersNow { count ->
+                                        viewModel.showToast(
+                                            if (s.isNepali) "सूचना जाँच पूरा भयो ($count)"
+                                            else "Reminder check complete ($count sent)"
+                                        )
+                                    }
+                                },
+                                onAutoBackupToggle = { viewModel.setAutoBackupEnabled(it) },
+                                onCreateBackup = { pw, cb -> viewModel.createBackup(pw, cb) },
+                                onVerifyBackup = { uri, pw, cb -> viewModel.verifyBackup(uri, pw, cb) },
+                                onRestoreBackup = { uri, pw, cb -> viewModel.restoreBackup(uri, pw, cb) },
+                                onCheckUpdates = { viewModel.checkForUpdates(it) },
+                                onDownloadUpdate = { url, tag -> viewModel.startUpdateDownload(url, tag) },
+                                onOpenDownloadedUpdate = { id, name -> viewModel.openDownloadedUpdate(id, name) },
+                                onShowToast = { viewModel.showToast(it) },
+                                contentPadding = innerPadding
+                            )
+
+                            AppScreen.DOC_CARD_VIEW -> {
+                                val targetItem = viewingDocumentId?.let { id ->
+                                    enrichedDocuments.find { it.document.id == id }
+                                }
+                                if (targetItem != null) {
+                                    DocumentCardViewScreen(
+                                        item = targetItem,
+                                        repository = viewModel.repository,
+                                        onEdit = { id ->
+                                            editingDocumentId = id
+                                            preselectedCategoryId = null
+                                            currentScreen = AppScreen.DOC_EDITOR
+                                        },
+                                        onBack = { currentScreen = previousScreenBeforeCardView },
+                                        onShowToast = { viewModel.showToast(it) },
+                                        contentPadding = innerPadding
+                                    )
+                                } else {
+                                    LaunchedEffect(Unit) {
+                                        currentScreen = previousScreenBeforeCardView
+                                    }
+                                }
+                            }
+
+                            AppScreen.DOC_EDITOR -> {
+                                val editingDoc = editingDocumentId?.let { id -> documents.find { it.id == id } }
+                                val targetCatId = editingDoc?.categoryId ?: preselectedCategoryId
+                                val targetCatKey = categories.find { it.id == targetCatId }?.key
+                                val bankCatId = categories.find { !it.isCustom && it.key == "bank" }?.id ?: targetCatId ?: 1L
+
+                                if (targetCatKey == "bank") {
+                                    BankAccountEditorScreen(
+                                        existingDocument = editingDoc,
+                                        bankCategoryId = bankCatId,
+                                        members = members,
+                                        repository = viewModel.repository,
+                                        onSave = { doc ->
+                                            viewModel.saveDocument(doc) { savedId ->
+                                                viewingDocumentId = savedId
+                                                preselectedCategoryId = null
+                                                currentScreen = if (editingDocumentId != null) AppScreen.DOC_CARD_VIEW else AppScreen.DOCUMENTS
+                                            }
+                                        },
+                                        onDelete = { doc ->
+                                            viewModel.deleteDocument(doc)
+                                            viewingDocumentId = null
+                                            preselectedCategoryId = null
+                                            currentScreen = AppScreen.DOCUMENTS
+                                        },
+                                        onBack = {
+                                            preselectedCategoryId = null
+                                            currentScreen = if (editingDocumentId != null && viewingDocumentId == editingDocumentId) {
+                                                AppScreen.DOC_CARD_VIEW
+                                            } else {
+                                                AppScreen.DOCUMENTS
+                                            }
+                                        },
+                                        onShowToast = { viewModel.showToast(it) },
+                                        contentPadding = innerPadding
+                                    )
+                                } else {
+                                    DocumentEditorScreen(
+                                        existingDocument = editingDoc,
+                                        initialCategoryId = preselectedCategoryId,
+                                        members = members,
+                                        categories = categories,
+                                        repository = viewModel.repository,
+                                        pendingFrontOrBackPath = pendingScanPath,
+                                        pendingSide = pendingScanSide,
+                                        pendingOcrText = pendingScanOcr,
+                                        pendingPdfPath = pendingScanPdf,
+                                        onConsumePendingScan = {
+                                            pendingScanPath = null
+                                            pendingScanOcr = null
+                                            pendingScanPdf = null
+                                        },
+                                        onOpenScannerForSide = { side ->
+                                            pendingScanSide = side
+                                            previousScreenBeforeScanner = AppScreen.DOC_EDITOR
+                                            currentScreen = AppScreen.SCANNER
+                                        },
+                                        onSave = { doc ->
+                                            viewModel.saveDocument(doc) { savedId ->
+                                                viewingDocumentId = savedId
+                                                preselectedCategoryId = null
+                                                currentScreen = if (editingDocumentId != null) AppScreen.DOC_CARD_VIEW else AppScreen.DOCUMENTS
+                                            }
+                                        },
+                                        onDelete = { doc ->
+                                            viewModel.deleteDocument(doc)
+                                            viewingDocumentId = null
+                                            preselectedCategoryId = null
+                                            currentScreen = AppScreen.DOCUMENTS
+                                        },
+                                        onBack = {
+                                            preselectedCategoryId = null
+                                            currentScreen = if (editingDocumentId != null && viewingDocumentId == editingDocumentId) {
+                                                AppScreen.DOC_CARD_VIEW
+                                            } else {
+                                                AppScreen.DOCUMENTS
+                                            }
+                                        },
+                                        onShowToast = { viewModel.showToast(it) },
+                                        contentPadding = innerPadding
+                                    )
+                                }
+                            }
+
+                            AppScreen.SCANNER -> ScannerScreen(
+                                scanSide = pendingScanSide,
+                                repository = viewModel.repository,
+                                onResultSaved = { imgPath, side, ocr, pdf ->
+                                    pendingScanPath = imgPath
+                                    pendingScanSide = side
+                                    pendingScanOcr = ocr
+                                    pendingScanPdf = pdf
+                                    currentScreen = previousScreenBeforeScanner
+                                },
+                                onBack = { currentScreen = AppScreen.DOCUMENTS },
+                                contentPadding = innerPadding
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    shareTarget?.let { target ->
+        ShareDocumentDialog(
+            docName = target.document.name,
+            docNumber = target.document.documentNumber,
+            holderName = target.memberName ?: s.noHolderAssigned,
+            frontPath = target.document.frontImagePath,
+            backPath = target.document.backImagePath,
+            pdfPath = target.document.pdfPath,
+            ocrText = target.document.ocrText,
+            repository = viewModel.repository,
+            onDismiss = { shareTarget = null }
+        )
+    }
+}
