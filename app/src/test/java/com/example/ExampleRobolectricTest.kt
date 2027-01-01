@@ -206,4 +206,28 @@ class ExampleRobolectricTest {
             db.close()
         }
     }
+
+    @Test
+    fun `update downloader validates github urls and handles open safely`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertTrue(
+            com.example.util.AppUpdateDownloader.isAllowedDownloadUrl(
+                "https://github.com/jahagir980096-beep/Nepal-family-docoment-/releases/download/v1.0.3/NepaliFamilyDocuments-v1.0.3.apk"
+            )
+        )
+        assertFalse(
+            com.example.util.AppUpdateDownloader.isAllowedDownloadUrl("http://example.com/malicious.apk")
+        )
+        assertFalse(
+            com.example.util.AppUpdateDownloader.openReleaseInBrowser(context, "http://example.com/bad.apk")
+        )
+        // Without registered external handlers in Robolectric sandbox, returns FAILED cleanly instead of crashing
+        val result = com.example.util.AppUpdateDownloader.openDownloadedApk(
+            context = context,
+            downloadId = 1L,
+            fileName = "NepaliFamilyDocuments-v1.0.3.apk",
+            fallbackReleaseUrl = ""
+        )
+        assertEquals(com.example.util.OpenUpdateResult.FAILED, result)
+    }
 }

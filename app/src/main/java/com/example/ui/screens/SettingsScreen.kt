@@ -553,13 +553,34 @@ fun SettingsScreen(
                                         }
                                     }
                                     is ApkDownloadState.Completed -> {
-                                        Button(
-                                            onClick = { onOpenDownloadedUpdate(downloadState.downloadId, downloadState.fileName) },
-                                            modifier = Modifier.fillMaxWidth(),
-                                            colors = ButtonDefaults.buttonColors(containerColor = StatusValid),
-                                            shape = RoundedCornerShape(14.dp)
-                                        ) {
-                                            Text(if (s.isNepali) "इंस्टॉल / APK खोल्नुहोस्" else "Install Update (Open APK)")
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                text = if (s.isNepali) "डाउनलोड भयो: ${downloadState.fileName}\nDownloads खोलेर यो APK फाइल थिच्नुहोस्।"
+                                                else "Downloaded: ${downloadState.fileName}\nTap below to open Downloads, then tap the APK file to install.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = StatusValid,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Button(
+                                                onClick = { onOpenDownloadedUpdate(downloadState.downloadId, downloadState.fileName) },
+                                                modifier = Modifier.fillMaxWidth().testTag("settings_open_downloaded_update_button"),
+                                                colors = ButtonDefaults.buttonColors(containerColor = StatusValid),
+                                                shape = RoundedCornerShape(14.dp)
+                                            ) {
+                                                Text(if (s.isNepali) "Downloads खोलेर इंस्टॉल गर्नुहोस्" else "Open Downloads to Install")
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    com.example.util.AppUpdateDownloader.openReleaseInBrowser(context, info.releaseUrl)
+                                                },
+                                                modifier = Modifier.fillMaxWidth().testTag("settings_open_update_in_browser_button")
+                                            ) {
+                                                Text(
+                                                    text = if (s.isNepali) "वा ब्राउजरबाट खोल्नुहोस्" else "Or Download via Browser",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = CrimsonPrimary
+                                                )
+                                            }
                                         }
                                     }
                                     is ApkDownloadState.Failed -> {

@@ -2,6 +2,9 @@ package com.example.ui
 
 import android.app.Application
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
@@ -20,6 +23,7 @@ import com.example.util.AppUpdateDownloader
 import com.example.util.GitHubReleaseInfo
 import com.example.util.GitHubUpdateChecker
 import com.example.util.NepaliCalendar
+import com.example.util.OpenUpdateResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -610,6 +614,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             if (repoSlug.isNotBlank()) {
                 preferences.setGithubRepoSlug(resolvedSlug)
             }
+            if (_downloadState.value !is ApkDownloadState.Downloading) {
+                _downloadState.value = ApkDownloadState.Idle
+            }
             _updateState.value = UpdateCheckUiState.Checking
             val result = GitHubUpdateChecker.checkLatestRelease(resolvedSlug, BuildConfig.VERSION_NAME)
             _updateState.value = result.fold(
@@ -629,12 +636,26 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openDownloadedUpdate(downloadId: Long, fileName: String) {
-        val opened = AppUpdateDownloader.openDownloadedApk(app, downloadId, fileName)
-        if (!opened) {
-            showToast(
-                if (settings.value.languageCode == "ne") "Downloads फोल्डरबाट APK खोल्नुहोस्: $fileName"
-                else "Open downloaded APK from Downloads: $fileName"
-            )
+        val fallbackUrl = (_updateState.value as? UpdateCheckUiState.Success)?.info?.releaseUrl.orEmpty()
+        val result = AppUpdateDownloader.openDownloadedApk(app, downloadId, fileName, fallbackUrl)
+        val isNepali = settings.value.languageCode == "ne"
+        val message = when (result) {
+            OpenUpdateResult.OPENED_INSTALLER -> null
+            OpenUpdateResult.OPENED_DOWNLOADS ->
+                if (isNepali) "Downloads मा $fileName थिचेर इंस्टॉल गर्नुहोस्"
+                else "Tap $fileName in Downloads to install"
+            OpenUpdateResult.OPENED_BROWSER ->
+                if (isNepali) "ब्राउजरमा अपडेट लिंक खोलियो"
+                else "Opened update link in browser"
+            OpenUpdateResult.FAILED ->
+                if (isNepali) "File Manager → Downloads → $fileName खोलेर इंस्टॉल गर्नुहोस्"
+                else "Open File Manager → Downloads → $fileName to install"
+        }
+        if (message != null) {
+            showToast(message)
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+            }
         }
     }
 }
