@@ -10,7 +10,7 @@
         <include domain="file" path="vault_docs" />
         <include domain="file" path="vault_images" />
         <include domain="file" path="vault_pdfs" />
-        <exclude domain="file" path="auto_backups" />
+        <!-- Only explicitly included paths are backed up, so file/auto_backups is excluded by default -->
     </cloud-backup>
     <device-transfer>
         <include domain="database" path="." />
@@ -18,6 +18,6 @@
         <include domain="file" path="vault_docs" />
         <include domain="file" path="vault_images" />
         <include domain="file" path="vault_pdfs" />
-        <exclude domain="file" path="auto_backups" />
+        <!-- Only explicitly included paths are transferred, so file/auto_backups is excluded by default -->
     </device-transfer>
 </data-extraction-rules>
