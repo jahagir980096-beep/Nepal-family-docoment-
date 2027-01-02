@@ -168,7 +168,17 @@ fun SettingsScreen(
     val context = LocalContext.current
     val activity = remember(context) { BiometricHelper.findFragmentActivity(context) }
     val lifecycleOwner = LocalLifecycleOwner.current
-    var biometricCaps by remember { mutableStateOf(BiometricHelper.getCapabilities(context)) }
+    var biometricCaps by remember {
+        mutableStateOf(
+            com.example.security.BiometricCapabilities(
+                status = BiometricStatus.UNSUPPORTED,
+                hasFingerprint = false,
+                hasFace = false,
+                hasIris = false,
+                allowedAuthenticators = 0
+            )
+        )
+    }
     val biometricAvailable = biometricCaps.isAvailable
     val isAccountActive = settings.isPinConfigured && !isGuestDemoMode
 
@@ -196,6 +206,9 @@ fun SettingsScreen(
 
     LaunchedEffect(Unit) {
         onRefreshMetrics()
+        biometricCaps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            BiometricHelper.getCapabilities(context)
+        }
     }
 
     DisposableEffect(lifecycleOwner) {

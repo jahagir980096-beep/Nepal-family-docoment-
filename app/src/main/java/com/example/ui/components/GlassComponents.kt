@@ -1,11 +1,16 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -28,14 +33,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -59,8 +67,73 @@ import com.example.ui.theme.StatusValid
 import com.example.ui.theme.StatusValidBg
 
 /**
+ * Pure GPU-layer tactile spring press scale for silky 60/120fps Liquid Glass interactions
+ * with zero layout invalidation.
+ */
+@Composable
+fun Modifier.liquidPressScale(
+    interactionSource: InteractionSource,
+    pressedScale: Float = 0.968f
+): Modifier {
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = 750f
+        ),
+        label = "liquidPressScale"
+    )
+    return this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/**
+ * Lightweight GPU-cached Liquid Glass sheen overlay: translucent frosted gradient
+ * plus a crisp luminous specular top-edge highlight band.
+ */
+fun Modifier.liquidGlassSheen(
+    tint: Color = PureWhite,
+    cornerRadiusDp: Dp = 24.dp
+): Modifier = this.drawWithCache {
+    if (size.width <= 0f || size.height <= 0f) {
+        return@drawWithCache onDrawBehind {}
+    }
+    val radiusPx = cornerRadiusDp.toPx()
+    val corner = CornerRadius(radiusPx, radiusPx)
+    val surfaceGrad = Brush.verticalGradient(
+        0.0f to tint.copy(alpha = 0.92f),
+        0.38f to tint.copy(alpha = 0.80f),
+        1.0f to Color(0xD6FFF6F6)
+    )
+    val specularHighlight = Brush.verticalGradient(
+        0.0f to PureWhite.copy(alpha = 0.78f),
+        0.22f to PureWhite.copy(alpha = 0.16f),
+        0.48f to Color.Transparent
+    )
+    val topEdgeLine = Brush.horizontalGradient(
+        0.0f to Color.Transparent,
+        0.22f to PureWhite.copy(alpha = 0.95f),
+        0.78f to PureWhite.copy(alpha = 0.95f),
+        1.0f to Color.Transparent
+    )
+    onDrawBehind {
+        drawRoundRect(brush = surfaceGrad, cornerRadius = corner)
+        drawRoundRect(brush = specularHighlight, cornerRadius = corner)
+        drawLine(
+            brush = topEdgeLine,
+            start = Offset(radiusPx * 0.45f, 1f),
+            end = Offset((size.width - radiusPx * 0.45f).coerceAtLeast(radiusPx * 0.45f), 1f),
+            strokeWidth = 2f
+        )
+    }
+}
+
+/**
  * Full-screen luminous Liquid Glass backdrop featuring soft pearl white canvas
- * and translucent Nepal Crimson radial refraction orbs.
+ * and translucent Nepal Crimson radial refraction orbs with cached ambient sheen.
  */
 @Composable
 fun LiquidGlassBackdrop(
@@ -78,36 +151,46 @@ fun LiquidGlassBackdrop(
                 val bgBrush = Brush.verticalGradient(
                     colors = listOf(
                         Color(0xFFFFFFFF),
-                        Color(0xFFFCF4F4),
-                        Color(0xFFF9F1F1)
+                        Color(0xFFFCF2F3),
+                        Color(0xFFF8EEEE)
                     )
                 )
-                val topOrbCenter = Offset(size.width * 0.92f, size.height * 0.08f)
-                val topOrbRadius = (size.width * 0.65f).coerceAtLeast(1f)
+                val topOrbCenter = Offset(size.width * 0.90f, size.height * 0.07f)
+                val topOrbRadius = (size.width * 0.68f).coerceAtLeast(1f)
                 val topOrbBrush = Brush.radialGradient(
-                    colors = listOf(Color(0x28D32F2F), Color.Transparent),
+                    colors = listOf(Color(0x32D32F2F), Color(0x10FFCDD2), Color.Transparent),
                     center = topOrbCenter,
                     radius = topOrbRadius
                 )
-                val botOrbCenter = Offset(size.width * 0.06f, size.height * 0.72f)
-                val botOrbRadius = (size.width * 0.62f).coerceAtLeast(1f)
+                val botOrbCenter = Offset(size.width * 0.08f, size.height * 0.74f)
+                val botOrbRadius = (size.width * 0.65f).coerceAtLeast(1f)
                 val botOrbBrush = Brush.radialGradient(
-                    colors = listOf(Color(0x18B71C1C), Color.Transparent),
+                    colors = listOf(Color(0x22B71C1C), Color(0x0CFCE4EC), Color.Transparent),
                     center = botOrbCenter,
                     radius = botOrbRadius
                 )
-                val lightOrbCenter = Offset(size.width * 0.3f, size.height * 0.2f)
-                val lightOrbRadius = (size.width * 0.5f).coerceAtLeast(1f)
+                val lightOrbCenter = Offset(size.width * 0.28f, size.height * 0.22f)
+                val lightOrbRadius = (size.width * 0.56f).coerceAtLeast(1f)
                 val lightOrbBrush = Brush.radialGradient(
-                    colors = listOf(Color(0xFFFFFFFF), Color.Transparent),
+                    colors = listOf(Color(0xE8FFFFFF), Color.Transparent),
                     center = lightOrbCenter,
                     radius = lightOrbRadius
+                )
+                val diagonalGlassSheen = Brush.linearGradient(
+                    colors = listOf(
+                        PureWhite.copy(alpha = 0.42f),
+                        Color.Transparent,
+                        Color(0x14B71C1C)
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
                 )
                 onDrawBehind {
                     drawRect(brush = bgBrush)
                     drawCircle(brush = topOrbBrush, radius = topOrbRadius, center = topOrbCenter)
                     drawCircle(brush = botOrbBrush, radius = botOrbRadius, center = botOrbCenter)
                     drawCircle(brush = lightOrbBrush, radius = lightOrbRadius, center = lightOrbCenter)
+                    drawRect(brush = diagonalGlassSheen)
                 }
             },
         content = content
@@ -115,7 +198,8 @@ fun LiquidGlassBackdrop(
 }
 
 /**
- * Translucent frosted Liquid Glass card with specular white top edge and subtle crimson rim.
+ * Translucent frosted Liquid Glass card with luminous specular top highlight,
+ * refractive edge border, and smooth GPU spring press feedback.
  */
 @Composable
 fun GlassCard(
@@ -128,28 +212,48 @@ fun GlassCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    // Lightweight frosted surface avoids expensive per-frame RenderNode shadow/gradient recomputation in LazyColumn
     val resolvedElevation = if (elevation > 3.dp) 2.dp else elevation
+    val glassBorderBrush = remember(borderColor) {
+        Brush.linearGradient(
+            colors = listOf(
+                PureWhite.copy(alpha = 0.92f),
+                borderColor.copy(alpha = 0.55f),
+                PureWhite.copy(alpha = 0.65f)
+            )
+        )
+    }
     if (onClick != null) {
+        val interactionSource = remember { MutableInteractionSource() }
         Surface(
             onClick = onClick,
-            modifier = modifier,
+            interactionSource = interactionSource,
+            modifier = modifier.liquidPressScale(interactionSource, pressedScale = 0.975f),
             shape = shape,
-            color = containerColor.copy(alpha = 0.96f),
+            color = Color.Transparent,
             shadowElevation = resolvedElevation,
-            border = BorderStroke(1.dp, borderColor)
+            border = BorderStroke(1.1.dp, glassBorderBrush)
         ) {
-            Column(modifier = Modifier.padding(contentPadding), content = content)
+            Column(
+                modifier = Modifier
+                    .liquidGlassSheen(tint = containerColor, cornerRadiusDp = 24.dp)
+                    .padding(contentPadding),
+                content = content
+            )
         }
     } else {
         Surface(
             modifier = modifier,
             shape = shape,
-            color = containerColor.copy(alpha = 0.96f),
+            color = Color.Transparent,
             shadowElevation = resolvedElevation,
-            border = BorderStroke(1.dp, borderColor)
+            border = BorderStroke(1.1.dp, glassBorderBrush)
         ) {
-            Column(modifier = Modifier.padding(contentPadding), content = content)
+            Column(
+                modifier = Modifier
+                    .liquidGlassSheen(tint = containerColor, cornerRadiusDp = 24.dp)
+                    .padding(contentPadding),
+                content = content
+            )
         }
     }
 }
@@ -168,8 +272,8 @@ fun StatusPill(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(50),
-        color = bg,
-        border = BorderStroke(1.dp, fg.copy(alpha = 0.25f))
+        color = bg.copy(alpha = 0.92f),
+        border = BorderStroke(1.dp, fg.copy(alpha = 0.28f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -201,8 +305,8 @@ fun BirthdayPill(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(50),
-        color = StatusBirthdayBg,
-        border = BorderStroke(1.dp, StatusBirthday.copy(alpha = 0.22f))
+        color = StatusBirthdayBg.copy(alpha = 0.92f),
+        border = BorderStroke(1.dp, StatusBirthday.copy(alpha = 0.25f))
     ) {
         Text(
             text = label,
@@ -224,12 +328,14 @@ fun LanguageTogglePill(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(50),
-        color = PureWhite.copy(alpha = 0.90f),
-        border = BorderStroke(1.dp, GlassBorderSubtle),
+        color = PureWhite.copy(alpha = 0.84f),
+        border = BorderStroke(1.1.dp, PureWhite.copy(alpha = 0.90f)),
         shadowElevation = 2.dp
     ) {
         Row(
-            modifier = Modifier.padding(3.dp),
+            modifier = Modifier
+                .liquidGlassSheen(tint = PureWhite, cornerRadiusDp = 50.dp)
+                .padding(3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             LangSegment(
@@ -254,12 +360,12 @@ private fun LangSegment(
 ) {
     val bg by animateColorAsState(
         targetValue = if (selected) CrimsonPrimary else Color.Transparent,
-        animationSpec = spring(),
+        animationSpec = spring(stiffness = 650f),
         label = "langBg"
     )
     val fg by animateColorAsState(
         targetValue = if (selected) PureWhite else CrimsonPrimary,
-        animationSpec = spring(),
+        animationSpec = spring(stiffness = 650f),
         label = "langFg"
     )
     Box(

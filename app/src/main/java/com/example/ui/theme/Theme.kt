@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.dp
 
 private val NepaliVaultLightColorScheme = lightColorScheme(
@@ -49,9 +50,10 @@ fun NepaliFamilyDocsTheme(
     isNepali: Boolean = false,
     content: @Composable () -> Unit
 ) {
+    val typography = remember(isNepali) { buildAppTypography(isNepali) }
     MaterialTheme(
         colorScheme = NepaliVaultLightColorScheme,
-        typography = buildAppTypography(isNepali),
+        typography = typography,
         shapes = AppShapes,
         content = content
     )
