@@ -434,9 +434,10 @@ private fun MemberEditorDialog(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        if (!photoPath.isNullOrBlank() && File(photoPath!!).exists()) {
+                        val photoFile = photoPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.isFile }
+                        if (photoFile != null) {
                             AsyncImage(
-                                model = File(photoPath!!),
+                                model = photoFile,
                                 contentDescription = s.pickPhoto,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()

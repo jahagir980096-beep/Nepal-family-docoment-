@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -13,48 +14,86 @@ import androidx.core.content.FileProvider
 import java.io.File
 
 /**
- * Safe native sharing via FileProvider + Android Share Sheet
+ * Crash-proof native sharing via FileProvider + Android Share Sheet
  * (WhatsApp, WhatsApp Business, Bluetooth, Email, and any installed share target).
- * Always grants explicit read URI permissions and sets proper ClipData MIME info
- * so WhatsApp reliably appears and accepts images, PDFs, and text on all Android versions.
+ * - Unwraps ContextWrapper (e.g. from Compose AlertDialog) to launch from the real Activity
+ * - Guards FileProvider, ClipData, Binder size limits, and per-app URI permission grants
+ * - Never throws uncaught exceptions on any Android version or OEM ROM.
  */
 object ShareHelper {
 
     private const val PKG_WHATSAPP = "com.whatsapp"
     private const val PKG_WHATSAPP_BUSINESS = "com.whatsapp.w4b"
     private const val PKG_GMAIL = "com.google.android.gm"
+    private const val MAX_INTENT_TEXT_CHARS = 50_000
+
+    private fun findActivity(context: Context): Activity? {
+        var cur: Context? = context
+        var depth = 0
+        while (cur is ContextWrapper && depth < 16) {
+            if (cur is Activity) return cur
+            cur = cur.baseContext
+            depth++
+        }
+        return cur as? Activity
+    }
+
+    private fun safeToast(context: Context, message: String) {
+        runCatching {
+            Toast.makeText(context.applicationContext ?: context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun safeTextPayload(text: String): String =
+        if (text.length > MAX_INTENT_TEXT_CHARS) text.take(MAX_INTENT_TEXT_CHARS) else text
 
     fun copyToClipboard(context: Context, label: String, text: String) {
-        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cb.setPrimaryClip(ClipData.newPlainText(label, text))
+        try {
+            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            cb.setPrimaryClip(ClipData.newPlainText(label.take(120), safeTextPayload(text)))
+        } catch (_: Throwable) {
+            // Ignore clipboard / Binder exceptions on restricted OEMs
+        }
     }
 
     fun getInstalledWhatsAppPackage(context: Context): String? {
-        val pm = context.packageManager
-        for (pkg in listOf(PKG_WHATSAPP, PKG_WHATSAPP_BUSINESS)) {
-            val found = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.getPackageInfo(pkg, 0)
-                }
-            }.isSuccess
-            if (found) return pkg
+        return try {
+            val pm = context.packageManager
+            for (pkg in listOf(PKG_WHATSAPP, PKG_WHATSAPP_BUSINESS)) {
+                val found = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        pm.getPackageInfo(pkg, 0)
+                    }
+                }.isSuccess
+                if (found) return pkg
+            }
+            null
+        } catch (_: Throwable) {
+            null
         }
-        return null
     }
 
     fun shareText(context: Context, title: String, text: String, targetPackage: String? = null) {
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            addCategory(Intent.CATEGORY_DEFAULT)
-            putExtra(Intent.EXTRA_SUBJECT, title)
-            putExtra(Intent.EXTRA_TEXT, text)
-            if (targetPackage != null) setPackage(targetPackage)
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            val safeTitle = title.ifBlank { "Share" }.take(140)
+            val safeBody = safeTextPayload(text)
+            if (safeBody.isBlank()) {
+                safeToast(context, "Nothing to share")
+                return
+            }
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, safeTitle)
+                putExtra(Intent.EXTRA_TEXT, safeBody)
+                if (!targetPackage.isNullOrBlank()) setPackage(targetPackage)
+            }
+            launchShareIntent(context, intent, safeTitle, targetPackage)
+        } catch (_: Throwable) {
+            safeToast(context, "Unable to open share menu")
         }
-        launchShareIntent(context, intent, title, targetPackage)
     }
 
     fun shareFile(
@@ -65,32 +104,32 @@ object ShareHelper {
         caption: String = "",
         targetPackage: String? = null
     ) {
-        if (!file.exists()) {
-            Toast.makeText(context, "File not found", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val uri = runCatching {
-            val authority = "${context.packageName}.fileprovider"
-            FileProvider.getUriForFile(context, authority, file)
-        }.getOrNull() ?: run {
-            Toast.makeText(context, "Unable to prepare file for sharing", Toast.LENGTH_SHORT).show()
-            return
-        }
+        try {
+            if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                safeToast(context, "File not found")
+                return
+            }
+            val uri = getShareableUri(context, file) ?: run {
+                safeToast(context, "Unable to prepare file for sharing")
+                return
+            }
+            val safeTitle = chooserTitle.ifBlank { "Share" }.take(140)
+            val safeCaption = safeTextPayload(caption)
 
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
-            addCategory(Intent.CATEGORY_DEFAULT)
-            putExtra(Intent.EXTRA_STREAM, uri)
-            if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            clipData = ClipData.newUri(context.contentResolver, chooserTitle, uri)
-            if (targetPackage != null) setPackage(targetPackage)
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                if (safeCaption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, safeCaption)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                runCatching { clipData = ClipData.newUri(context.contentResolver, safeTitle, uri) }
+                if (!targetPackage.isNullOrBlank()) setPackage(targetPackage)
+            }
 
-        // Explicitly grant URI read permissions to all matching share targets (helps WhatsApp on OEM ROMs)
-        grantUriToMatchingApps(context, intent, uri)
-        launchShareIntent(context, intent, chooserTitle, targetPackage)
+            grantUriToMatchingApps(context, intent, uri)
+            launchShareIntent(context, intent, safeTitle, targetPackage)
+        } catch (_: Throwable) {
+            safeToast(context, "Unable to share file")
+        }
     }
 
     /**
@@ -105,38 +144,40 @@ object ShareHelper {
         body: String,
         chooserTitle: String
     ) {
-        if (!file.exists()) {
-            Toast.makeText(context, "Backup file not found", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val uri = runCatching {
-            val authority = "${context.packageName}.fileprovider"
-            FileProvider.getUriForFile(context, authority, file)
-        }.getOrNull() ?: run {
-            Toast.makeText(context, "Unable to prepare backup for Gmail", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/octet-stream"
-            addCategory(Intent.CATEGORY_DEFAULT)
-            if (recipientEmail.isNotBlank()) {
-                putExtra(Intent.EXTRA_EMAIL, arrayOf(recipientEmail.trim()))
+        try {
+            if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                safeToast(context, "Backup file not found")
+                return
             }
-            putExtra(Intent.EXTRA_SUBJECT, subject)
-            putExtra(Intent.EXTRA_TEXT, body)
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            clipData = ClipData.newUri(context.contentResolver, subject, uri)
-            setPackage(PKG_GMAIL)
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
+            val uri = getShareableUri(context, file) ?: run {
+                safeToast(context, "Unable to prepare backup for Gmail")
+                return
+            }
+            val safeSubject = subject.take(180)
+            val safeBody = safeTextPayload(body)
+            val safeTitle = chooserTitle.ifBlank { "Share Backup" }.take(140)
 
-        runCatching {
-            context.grantUriPermission(PKG_GMAIL, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/octet-stream"
+                if (recipientEmail.isNotBlank()) {
+                    putExtra(Intent.EXTRA_EMAIL, arrayOf(recipientEmail.trim()))
+                }
+                putExtra(Intent.EXTRA_SUBJECT, safeSubject)
+                putExtra(Intent.EXTRA_TEXT, safeBody)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                runCatching { clipData = ClipData.newUri(context.contentResolver, safeSubject, uri) }
+                setPackage(PKG_GMAIL)
+            }
+
+            runCatching {
+                context.grantUriPermission(PKG_GMAIL, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            grantUriToMatchingApps(context, intent, uri)
+            launchShareIntent(context, intent, safeTitle, PKG_GMAIL)
+        } catch (_: Throwable) {
+            safeToast(context, "Unable to share backup")
         }
-        grantUriToMatchingApps(context, intent, uri)
-        launchShareIntent(context, intent, chooserTitle, PKG_GMAIL)
     }
 
     fun shareMultipleFiles(
@@ -147,57 +188,92 @@ object ShareHelper {
         caption: String = "",
         targetPackage: String? = null
     ) {
-        val valid = files.filter { it.exists() }
-        if (valid.isEmpty()) return
-        if (valid.size == 1) {
-            shareFile(context, valid.first(), mimeType, chooserTitle, caption, targetPackage)
-            return
-        }
-
-        val authority = "${context.packageName}.fileprovider"
-        val uris = ArrayList<Uri>()
-        var clip: ClipData? = null
-        valid.forEach { f ->
-            val u = runCatching { FileProvider.getUriForFile(context, authority, f) }.getOrNull() ?: return@forEach
-            uris.add(u)
-            if (clip == null) {
-                clip = ClipData.newUri(context.contentResolver, chooserTitle, u)
-            } else {
-                clip?.addItem(ClipData.Item(u))
+        try {
+            val valid = files.filter { runCatching { it.exists() && it.isFile && it.length() > 0L }.getOrDefault(false) }
+            if (valid.isEmpty()) {
+                safeToast(context, "File not found")
+                return
             }
-        }
-        if (uris.isEmpty()) return
+            if (valid.size == 1) {
+                shareFile(context, valid.first(), mimeType, chooserTitle, caption, targetPackage)
+                return
+            }
 
-        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-            type = mimeType
-            addCategory(Intent.CATEGORY_DEFAULT)
-            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-            if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            clipData = clip
-            if (targetPackage != null) setPackage(targetPackage)
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
+            val safeTitle = chooserTitle.ifBlank { "Share" }.take(140)
+            val safeCaption = safeTextPayload(caption)
+            val uris = ArrayList<Uri>()
+            var clip: ClipData? = null
+            valid.forEach { f ->
+                val u = getShareableUri(context, f) ?: return@forEach
+                uris.add(u)
+                runCatching {
+                    val existing = clip
+                    if (existing == null) {
+                        clip = ClipData.newUri(context.contentResolver, safeTitle, u)
+                    } else {
+                        existing.addItem(ClipData.Item(u))
+                    }
+                }
+            }
+            if (uris.isEmpty()) {
+                safeToast(context, "Unable to prepare files for sharing")
+                return
+            }
 
-        uris.forEach { grantUriToMatchingApps(context, intent, it) }
-        launchShareIntent(context, intent, chooserTitle, targetPackage)
+            val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = mimeType
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                if (safeCaption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, safeCaption)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (clip != null) clipData = clip
+                if (!targetPackage.isNullOrBlank()) setPackage(targetPackage)
+            }
+
+            uris.forEach { grantUriToMatchingApps(context, intent, it) }
+            launchShareIntent(context, intent, safeTitle, targetPackage)
+        } catch (_: Throwable) {
+            safeToast(context, "Unable to share files")
+        }
+    }
+
+    /**
+     * Resolves a FileProvider content URI for any file. If the file lives outside the configured
+     * provider roots, safely copies it into cacheDir/share_cache/ first so FileProvider never throws.
+     */
+    private fun getShareableUri(context: Context, file: File): Uri? {
+        val authority = "${context.packageName}.fileprovider"
+        runCatching { FileProvider.getUriForFile(context, authority, file) }.getOrNull()?.let { return it }
+
+        // Fallback: copy into cacheDir/share_cache/ which is guaranteed to be inside FileProvider
+        return runCatching {
+            val cacheDir = File(context.cacheDir, "share_cache").apply { mkdirs() }
+            val ext = file.extension.takeIf { it.isNotBlank() }?.let { ".$it" }.orEmpty()
+            val copy = File(cacheDir, "${sanitizeFileName(file.nameWithoutExtension, "share")}_${System.currentTimeMillis()}$ext")
+            file.copyTo(copy, overwrite = true)
+            FileProvider.getUriForFile(context, authority, copy)
+        }.getOrNull()
     }
 
     private fun grantUriToMatchingApps(context: Context, intent: Intent, uri: Uri) {
-        runCatching {
+        try {
             val pm = context.packageManager
-            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
-            }
+            val queryIntent = Intent(intent).apply { setPackage(null) }
+            val resolved = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.queryIntentActivities(queryIntent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(queryIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                }
+            }.getOrDefault(emptyList())
+
             resolved.forEach { info ->
-                context.grantUriPermission(
-                    info.activityInfo.packageName,
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
+                runCatching {
+                    val pkg = info.activityInfo?.packageName
+                    if (!pkg.isNullOrBlank()) {
+                        context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
             }
             // Also explicitly grant WhatsApp & WhatsApp Business if installed
             listOf(PKG_WHATSAPP, PKG_WHATSAPP_BUSINESS).forEach { pkg ->
@@ -205,6 +281,8 @@ object ShareHelper {
                     context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
             }
+        } catch (_: Throwable) {
+            // Non-fatal: ClipData + FLAG_GRANT_READ_URI_PERMISSION still carry permission
         }
     }
 
@@ -214,38 +292,69 @@ object ShareHelper {
         chooserTitle: String,
         targetPackage: String?
     ) {
-        val launchedDirect = if (targetPackage != null) {
-            runCatching { context.startActivity(intent) }.isSuccess
+        val activity = findActivity(context)?.takeUnless { it.isFinishing || it.isDestroyed }
+        val starter: Context = activity ?: context.applicationContext ?: context
+
+        val launchedDirect = if (!targetPackage.isNullOrBlank()) {
+            try {
+                val directIntent = Intent(intent).apply {
+                    if (activity == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                starter.startActivity(directIntent)
+                true
+            } catch (_: Throwable) {
+                false
+            }
         } else false
 
         if (!launchedDirect) {
-            val fallbackIntent = Intent(intent).apply { setPackage(null) }
-            val chooser = Intent.createChooser(fallbackIntent, chooserTitle).apply {
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            runCatching {
-                context.startActivity(chooser)
-            }.onFailure {
-                Toast.makeText(context, "No compatible share app found", Toast.LENGTH_SHORT).show()
+            try {
+                val fallbackIntent = Intent(intent).apply {
+                    setPackage(null)
+                    flags = flags and Intent.FLAG_ACTIVITY_NEW_TASK.inv()
+                }
+                val chooser = Intent.createChooser(fallbackIntent, chooserTitle).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    fallbackIntent.clipData?.let { clipData = it }
+                    if (activity == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                starter.startActivity(chooser)
+            } catch (_: Throwable) {
+                safeToast(context, "No compatible share app found")
             }
         }
     }
 
     fun openPdfExternal(context: Context, file: File) {
-        if (!file.exists()) return
-        val authority = "${context.packageName}.fileprovider"
-        val uri = runCatching { FileProvider.getUriForFile(context, authority, file) }.getOrNull() ?: return
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/pdf")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        grantUriToMatchingApps(context, intent, uri)
         try {
-            context.startActivity(Intent.createChooser(intent, "Open PDF"))
-        } catch (_: Exception) {
-            shareFile(context, file, "application/pdf", "Share PDF")
+            if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                safeToast(context, "PDF file not found")
+                return
+            }
+            val uri = getShareableUri(context, file) ?: run {
+                safeToast(context, "Unable to open PDF")
+                return
+            }
+            val activity = findActivity(context)?.takeUnless { it.isFinishing || it.isDestroyed }
+            val starter: Context = activity ?: context.applicationContext ?: context
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/pdf")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                runCatching { clipData = ClipData.newUri(context.contentResolver, "PDF", uri) }
+            }
+            grantUriToMatchingApps(context, intent, uri)
+            try {
+                val chooser = Intent.createChooser(intent, "Open PDF").apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    intent.clipData?.let { clipData = it }
+                    if (activity == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                starter.startActivity(chooser)
+            } catch (_: Throwable) {
+                shareFile(context, file, "application/pdf", "Share PDF")
+            }
+        } catch (_: Throwable) {
+            safeToast(context, "Unable to open PDF")
         }
     }
 

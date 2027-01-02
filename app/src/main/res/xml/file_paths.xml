@@ -2,7 +2,10 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="vault_docs" path="vault_docs/" />
     <files-path name="vault_pdfs" path="vault_pdfs/" />
+    <files-path name="all_files" path="." />
     <cache-path name="share_cache" path="share_cache/" />
     <cache-path name="backups" path="backups/" />
     <cache-path name="camera_tmp" path="camera_tmp/" />
+    <cache-path name="all_cache" path="." />
+    <external-files-path name="ext_files" path="." />
 </paths>

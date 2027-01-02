@@ -1,6 +1,7 @@
 package com.example.scanner
 
 import android.graphics.Bitmap
+import android.os.Build
 import com.example.util.BsDate
 import com.example.util.NepaliCalendar
 import com.google.mlkit.vision.common.InputImage
@@ -8,7 +9,9 @@ import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -39,7 +42,10 @@ data class ExtractedFields(
     val detectedCitizenshipType: String? = null,
     val detectedPollingCenter: String? = null,
     val detectedNationality: String? = null,
-    val detectedEmergencyContact: String? = null
+    val detectedEmergencyContact: String? = null,
+    val detectedLicenseCategories: String? = null,
+    val detectedBloodGroup: String? = null,
+    val detectedPhone: String? = null
 )
 
 data class SideOcrSections(
@@ -73,17 +79,53 @@ object OfflineOcrEngine {
         TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
     }
 
-    suspend fun recognizeLatinStructured(bitmap: Bitmap): Text? =
-        suspendCancellableCoroutine { cont ->
-            val inputImage = InputImage.fromBitmap(bitmap, 0)
-            latinRecognizer.process(inputImage)
-                .addOnSuccessListener { result ->
-                    if (cont.isActive) cont.resume(result)
-                }
-                .addOnFailureListener {
+    /**
+     * Ensures a bitmap is safe for ML Kit InputImage.fromBitmap (non-recycled, >= 32x32,
+     * and software-backed rather than HARDWARE config). Returns (safeBitmap, shouldRecycle).
+     */
+    private fun prepareBitmapForMlKit(bitmap: Bitmap): Pair<Bitmap, Boolean>? {
+        if (bitmap.isRecycled || bitmap.width < 32 || bitmap.height < 32) return null
+        return try {
+            val isHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                bitmap.config == Bitmap.Config.HARDWARE
+            if (isHardware) {
+                val copy = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+                copy to true
+            } else {
+                bitmap to false
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    suspend fun recognizeLatinStructured(bitmap: Bitmap): Text? {
+        val prepared = prepareBitmapForMlKit(bitmap) ?: return null
+        val (safeBmp, shouldRecycle) = prepared
+        return try {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    val inputImage = InputImage.fromBitmap(safeBmp, 0)
+                    latinRecognizer.process(inputImage)
+                        .addOnSuccessListener { result ->
+                            if (cont.isActive) cont.resume(result)
+                        }
+                        .addOnFailureListener {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                        .addOnCanceledListener {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                } catch (_: Throwable) {
                     if (cont.isActive) cont.resume(null)
                 }
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (shouldRecycle && !safeBmp.isRecycled) safeBmp.recycle()
         }
+    }
 
     fun estimateSkewAngleDegrees(textResult: Text): Float? {
         val angles = mutableListOf<Double>()
@@ -134,10 +176,11 @@ object OfflineOcrEngine {
     private val commonDocKeywords = listOf(
         "NEPAL", "GOVERNMENT", "CITIZENSHIP", "PASSPORT", "NATIONAL", "IDENTITY",
         "NAME", "SURNAME", "GIVEN", "BIRTH", "ISSUE", "EXPIRY", "SEX", "DATE",
-        "ADDRESS", "LICENSE", "CARD", "AUTHORITY", "MINISTRY", "DEPARTMENT",
+        "ADDRESS", "LICENSE", "LICENCE", "CARD", "AUTHORITY", "MINISTRY", "DEPARTMENT",
         "DISTRICT", "WARD", "PERMANENT", "PERSONAL", "FATHER", "MOTHER", "SPOUSE",
         "HOLDER", "NUMBER", "NO.", "PAN", "VOTER", "REGISTRATION", "CERTIFICATE",
-        "MALE", "FEMALE", "NPL", "NEP", "KTM", "KATHMANDU", "PROVINCE", "MUNICIPALITY"
+        "MALE", "FEMALE", "NPL", "NEP", "KTM", "KATHMANDU", "PROVINCE", "MUNICIPALITY",
+        "CATEGORY", "TRANSPORT", "BLOOD", "D.L.", "D.O.I", "D.O.E"
     )
 
     suspend fun recognizeText(
@@ -145,101 +188,133 @@ object OfflineOcrEngine {
         mode: OcrScriptMode = OcrScriptMode.BOTH,
         categoryKey: String = "",
         side: String = "FRONT"
-    ): ExtractedFields {
-        val inputImage = InputImage.fromBitmap(bitmap, 0)
-        val isPassportHint = categoryKey.equals("passport", ignoreCase = true)
-        val isCitizenshipFront = categoryKey.equals("citizenship", ignoreCase = true) &&
-            side.equals("FRONT", ignoreCase = true)
-
-        // Passport: crisp Latin OCR first (avoids garbled Devanagari on MRZ & English bio fields)
-        if (isPassportHint) {
-            val enText = runRecognizerSpatially(inputImage, isDevanagari = false).trim()
-            val cleanPassport = extractEssentialPassportText(enText, side)
-            if (cleanPassport.isNotBlank()) {
-                val formatted = if (side.equals("BACK", ignoreCase = true) || PassportCardFormatter.looksLikePassportBack(cleanPassport)) {
-                    PassportCardFormatter.formatBackCompact(cleanPassport)
-                } else {
-                    PassportCardFormatter.formatFrontCompact(cleanPassport)
-                }
-                return parseSmartFields(formatted, categoryKey = "passport")
+    ): ExtractedFields = withContext(Dispatchers.Default) {
+        val prepared = prepareBitmapForMlKit(bitmap) ?: return@withContext ExtractedFields("")
+        val (safeBmp, shouldRecycle) = prepared
+        try {
+            val inputImage = try {
+                InputImage.fromBitmap(safeBmp, 0)
+            } catch (_: Throwable) {
+                return@withContext ExtractedFields("")
             }
-            val neText = runRecognizerSpatially(inputImage, isDevanagari = true).trim()
-            val cleanedFallback = filterPassportNoise(mergeEnglishAndNepali(neText, enText))
-            return parseSmartFields(cleanedFallback, categoryKey = "passport")
-        }
+            val isPassportHint = categoryKey.equals("passport", ignoreCase = true)
+            val isCitizenshipHint = categoryKey.equals("citizenship", ignoreCase = true)
+            val isCitizenshipFront = isCitizenshipHint && side.equals("FRONT", ignoreCase = true)
+            val isCitizenshipBack = isCitizenshipHint && side.equals("BACK", ignoreCase = true)
+            val isVoterId = categoryKey.equals("voter_id", ignoreCase = true)
+            val isVoterFront = isVoterId && side.equals("FRONT", ignoreCase = true)
+            val isVoterBack = isVoterId && side.equals("BACK", ignoreCase = true)
+            val isLicense = categoryKey.equals("driving_license", ignoreCase = true)
+            val isLicenseFront = isLicense && side.equals("FRONT", ignoreCase = true)
+            val isLicenseBack = isLicense && side.equals("BACK", ignoreCase = true)
 
-        // Nepali Citizenship Front Side is 100% Devanagari — running Latin OCR on it produces
-        // European/garbled hallucinations like "I. U. 4.: o6-0-c3" and "HI. 9.Ä".
-        if (isCitizenshipFront && mode != OcrScriptMode.LATIN) {
-            val neText = runRecognizerSpatially(inputImage, isDevanagari = true).trim()
-            val compactFront = CitizenshipCardFormatter.formatFrontCompact(neText)
-            return parseSmartFields(compactFront, categoryKey = "citizenship")
-        }
-
-        val isCitizenshipBack = categoryKey.equals("citizenship", ignoreCase = true) &&
-            side.equals("BACK", ignoreCase = true)
-        val isVoterId = categoryKey.equals("voter_id", ignoreCase = true)
-        val isVoterFront = isVoterId && side.equals("FRONT", ignoreCase = true)
-        val isVoterBack = isVoterId && side.equals("BACK", ignoreCase = true)
-
-        val combined = when (mode) {
-            OcrScriptMode.LATIN -> {
-                val cleaned = cleanOcrOutput(
-                    runRecognizerSpatially(inputImage, isDevanagari = false),
-                    allowLatin = true
-                )
-                when {
-                    isVoterBack || VoterIdCardFormatter.looksLikeVoterIdBack(cleaned) ->
-                        VoterIdCardFormatter.formatBackCompact(cleaned)
-                    isVoterFront || VoterIdCardFormatter.looksLikeVoterId(cleaned) ->
-                        VoterIdCardFormatter.formatFrontCompact(cleaned)
-                    else -> cleaned
-                }
-            }
-            OcrScriptMode.DEVANAGARI -> {
-                val neText = runRecognizerSpatially(inputImage, isDevanagari = true)
-                val cleaned = cleanOcrOutput(neText, allowLatin = false)
-                when {
-                    isVoterBack || VoterIdCardFormatter.looksLikeVoterIdBack(cleaned) ->
-                        VoterIdCardFormatter.formatBackCompact(cleaned)
-                    isVoterFront || VoterIdCardFormatter.looksLikeVoterId(cleaned) ->
-                        VoterIdCardFormatter.formatFrontCompact(cleaned)
-                    CitizenshipCardFormatter.looksLikeFront(cleaned) ->
-                        CitizenshipCardFormatter.formatFrontCompact(cleaned)
-                    else -> cleaned
-                }
-            }
-            OcrScriptMode.BOTH -> {
-                val neText = runRecognizerSpatially(inputImage, isDevanagari = true).trim()
+            // Passport: crisp Latin OCR first (avoids garbled Devanagari on MRZ & English bio fields)
+            if (isPassportHint) {
                 val enText = runRecognizerSpatially(inputImage, isDevanagari = false).trim()
-
-                // Auto-detect passport even when user scanned from Home before selecting category
-                if (looksLikePassport(enText)) {
-                    val essential = extractEssentialPassportText(enText, side)
-                    if (essential.isNotBlank()) {
-                        val formatted = if (side.equals("BACK", ignoreCase = true) || PassportCardFormatter.looksLikePassportBack(essential)) {
-                            PassportCardFormatter.formatBackCompact(essential)
+                val cleanPassport = runCatching { extractEssentialPassportText(enText, side) }.getOrDefault(enText)
+                if (cleanPassport.isNotBlank()) {
+                    val formatted = runCatching {
+                        if (side.equals("BACK", ignoreCase = true) || PassportCardFormatter.looksLikePassportBack(cleanPassport)) {
+                            PassportCardFormatter.formatBackCompact(cleanPassport, forceFormat = true)
                         } else {
-                            PassportCardFormatter.formatFrontCompact(essential)
+                            PassportCardFormatter.formatFrontCompact(cleanPassport, forceFormat = true)
                         }
-                        return parseSmartFields(formatted, categoryKey = "passport")
+                    }.getOrDefault(cleanPassport)
+                    return@withContext runCatching { parseSmartFields(formatted, categoryKey = "passport") }
+                        .getOrElse { ExtractedFields(formatted) }
+                }
+                val neText = runRecognizerSpatially(inputImage, isDevanagari = true).trim()
+                val cleanedFallback = runCatching { filterPassportNoise(mergeEnglishAndNepali(neText, enText)) }.getOrDefault(enText)
+                return@withContext runCatching { parseSmartFields(cleanedFallback, categoryKey = "passport") }
+                    .getOrElse { ExtractedFields(cleanedFallback) }
+            }
+
+            // Nepali Citizenship Front Side is 100% Devanagari — running Latin OCR on it produces
+            // European/garbled hallucinations like "I. U. 4.: o6-0-c3" and "HI. 9.Ä".
+            if (isCitizenshipFront && mode != OcrScriptMode.LATIN) {
+                val neText = runRecognizerSpatially(inputImage, isDevanagari = true).trim()
+                val compactFront = runCatching {
+                    CitizenshipCardFormatter.formatFrontCompact(neText, forceFormat = true)
+                }.getOrDefault(neText)
+                return@withContext runCatching { parseSmartFields(compactFront, categoryKey = "citizenship") }
+                    .getOrElse { ExtractedFields(compactFront) }
+            }
+
+            val combined = when (mode) {
+                OcrScriptMode.LATIN -> {
+                    val cleaned = cleanOcrOutput(
+                        runRecognizerSpatially(inputImage, isDevanagari = false),
+                        allowLatin = true
+                    )
+                    when {
+                        isLicenseBack || DrivingLicenseCardFormatter.looksLikeDrivingLicenseBack(cleaned) ->
+                            DrivingLicenseCardFormatter.formatBackCompact(cleaned, forceFormat = isLicense)
+                        isLicenseFront || DrivingLicenseCardFormatter.looksLikeDrivingLicense(cleaned) ->
+                            DrivingLicenseCardFormatter.formatFrontCompact(cleaned, forceFormat = isLicense)
+                        isVoterBack || VoterIdCardFormatter.looksLikeVoterIdBack(cleaned) ->
+                            VoterIdCardFormatter.formatBackCompact(cleaned, forceFormat = isVoterId)
+                        isVoterFront || VoterIdCardFormatter.looksLikeVoterId(cleaned) ->
+                            VoterIdCardFormatter.formatFrontCompact(cleaned, forceFormat = isVoterId)
+                        else -> cleaned
                     }
                 }
-                val merged = mergeEnglishAndNepali(neText, enText)
-                when {
-                    isVoterBack || (isVoterId && VoterIdCardFormatter.looksLikeVoterIdBack(merged)) ->
-                        VoterIdCardFormatter.formatBackCompact(merged)
-                    isVoterFront || VoterIdCardFormatter.looksLikeVoterId(merged) ->
-                        VoterIdCardFormatter.formatFrontCompact(merged)
-                    isCitizenshipBack || CitizenshipCardFormatter.looksLikeBack(merged) ->
-                        CitizenshipCardFormatter.formatBackCompact(merged)
-                    CitizenshipCardFormatter.looksLikeFront(merged) ->
-                        CitizenshipCardFormatter.formatFrontCompact(merged)
-                    else -> merged
+                OcrScriptMode.DEVANAGARI -> {
+                    val neText = runRecognizerSpatially(inputImage, isDevanagari = true)
+                    val cleaned = cleanOcrOutput(neText, allowLatin = false)
+                    when {
+                        isVoterBack || VoterIdCardFormatter.looksLikeVoterIdBack(cleaned) ->
+                            VoterIdCardFormatter.formatBackCompact(cleaned, forceFormat = isVoterId)
+                        isVoterFront || VoterIdCardFormatter.looksLikeVoterId(cleaned) ->
+                            VoterIdCardFormatter.formatFrontCompact(cleaned, forceFormat = isVoterId)
+                        isCitizenshipFront || CitizenshipCardFormatter.looksLikeFront(cleaned) ->
+                            CitizenshipCardFormatter.formatFrontCompact(cleaned, forceFormat = isCitizenshipHint)
+                        else -> cleaned
+                    }
+                }
+                OcrScriptMode.BOTH -> {
+                    val neText = runRecognizerSpatially(inputImage, isDevanagari = true).trim()
+                    val enText = runRecognizerSpatially(inputImage, isDevanagari = false).trim()
+
+                    // Auto-detect passport even when user scanned from Home before selecting category
+                    if (looksLikePassport(enText)) {
+                        val essential = runCatching { extractEssentialPassportText(enText, side) }.getOrDefault(enText)
+                        if (essential.isNotBlank()) {
+                            val formatted = runCatching {
+                                if (side.equals("BACK", ignoreCase = true) || PassportCardFormatter.looksLikePassportBack(essential)) {
+                                    PassportCardFormatter.formatBackCompact(essential, forceFormat = true)
+                                } else {
+                                    PassportCardFormatter.formatFrontCompact(essential, forceFormat = true)
+                                }
+                            }.getOrDefault(essential)
+                            return@withContext runCatching { parseSmartFields(formatted, categoryKey = "passport") }
+                                .getOrElse { ExtractedFields(formatted) }
+                        }
+                    }
+                    val merged = mergeEnglishAndNepali(neText, enText)
+                    when {
+                        isLicenseBack || (isLicense && DrivingLicenseCardFormatter.looksLikeDrivingLicenseBack(merged)) ->
+                            DrivingLicenseCardFormatter.formatBackCompact(merged, forceFormat = isLicense)
+                        isLicenseFront || DrivingLicenseCardFormatter.looksLikeDrivingLicense(merged) ->
+                            DrivingLicenseCardFormatter.formatFrontCompact(merged, forceFormat = isLicense)
+                        isVoterBack || (isVoterId && VoterIdCardFormatter.looksLikeVoterIdBack(merged)) ->
+                            VoterIdCardFormatter.formatBackCompact(merged, forceFormat = isVoterId)
+                        isVoterFront || VoterIdCardFormatter.looksLikeVoterId(merged) ->
+                            VoterIdCardFormatter.formatFrontCompact(merged, forceFormat = isVoterId)
+                        isCitizenshipBack || CitizenshipCardFormatter.looksLikeBack(merged) ->
+                            CitizenshipCardFormatter.formatBackCompact(merged, forceFormat = isCitizenshipHint)
+                        CitizenshipCardFormatter.looksLikeFront(merged) ->
+                            CitizenshipCardFormatter.formatFrontCompact(merged, forceFormat = isCitizenshipHint)
+                        else -> merged
+                    }
                 }
             }
+            runCatching { parseSmartFields(combined, categoryKey = categoryKey) }
+                .getOrElse { ExtractedFields(combined) }
+        } catch (_: Throwable) {
+            ExtractedFields("")
+        } finally {
+            if (shouldRecycle && !safeBmp.isRecycled) safeBmp.recycle()
         }
-        return parseSmartFields(combined, categoryKey = categoryKey)
     }
 
     /**
@@ -734,14 +809,14 @@ object OfflineOcrEngine {
         val personalNumber: String? = null
     )
 
-    private fun parseTd3Mrz(rawLines: List<String>): MrzParsed? {
+    private fun parseTd3Mrz(rawLines: List<String>): MrzParsed? = runCatching {
         val candidates = rawLines
             .map { it.uppercase().replace(" ", "").replace("«", "<").replace("‹", "<") }
             .filter { it.length >= 28 && (it.contains("<<") || it.count { c -> c == '<' } >= 2 || Regex("""\d{6}[MFX<]\d{6}""").containsMatchIn(it)) }
 
         val line1 = candidates.firstOrNull {
-            it.startsWith("P<") || (it.startsWith("P") && it.contains("<<") && it.indexOf('<') <= 2)
-        } ?: return null
+            it.startsWith("P<") || (it.startsWith("P") && it.contains("<<") && it.indexOf('<') in 0..2)
+        } ?: return@runCatching null
         val line1Idx = candidates.indexOf(line1)
         val line2 = candidates.drop(line1Idx + 1).firstOrNull { line ->
             Regex("""[A-Z0-9<]{6,9}\d?[A-Z<]{3}\d{6}""").containsMatchIn(line) || line.count { it.isDigit() } >= 8
@@ -754,7 +829,7 @@ object OfflineOcrEngine {
         val fullName = listOf(given, surname).filter { it.isNotBlank() }.joinToString(" ").takeIf { it.isNotBlank() }
 
         if (line2 == null || line2.length < 24) {
-            return MrzParsed(fullName = fullName)
+            return@runCatching MrzParsed(fullName = fullName)
         }
 
         val padded = line2.padEnd(44, '<')
@@ -785,12 +860,13 @@ object OfflineOcrEngine {
         val docNo = docNoRaw.takeIf { it.length >= 6 }?.let { fixPassportNoOcr(it) }
         val dobIso = parseMrzDate(dobRaw, isExpiry = false)
         val expIso = parseMrzDate(expRaw, isExpiry = true)
-        val personalRaw = if (padded.length > personalStart) {
-            fixDigitsOcr(padded.substring(personalStart, minOf(42, padded.length)).replace("<", "").trim())
+        val personalEnd = minOf(42, padded.length)
+        val personalRaw = if (personalStart in 0 until personalEnd) {
+            fixDigitsOcr(padded.substring(personalStart, personalEnd).replace("<", "").trim())
         } else ""
         val personalNo = personalRaw.takeIf { it.length >= 6 && it.count(Char::isDigit) >= 5 }
 
-        return MrzParsed(
+        MrzParsed(
             passportNumber = docNo,
             fullName = fullName,
             nationality = nat,
@@ -799,7 +875,7 @@ object OfflineOcrEngine {
             expiryIso = expIso,
             personalNumber = personalNo
         )
-    }
+    }.getOrNull()
 
     private fun fixDigitsOcr(s: String): String = s
         .replace('O', '0')
@@ -973,15 +1049,22 @@ object OfflineOcrEngine {
      */
     private suspend fun runRecognizerSpatially(image: InputImage, isDevanagari: Boolean): String =
         suspendCancellableCoroutine { cont ->
-            val client = if (isDevanagari) devanagariRecognizer else latinRecognizer
-            client.process(image)
-                .addOnSuccessListener { result ->
-                    val formatted = formatSpatialText(result)
-                    if (cont.isActive) cont.resume(formatted)
-                }
-                .addOnFailureListener {
-                    if (cont.isActive) cont.resume("")
-                }
+            try {
+                val client = if (isDevanagari) devanagariRecognizer else latinRecognizer
+                client.process(image)
+                    .addOnSuccessListener { result ->
+                        val formatted = runCatching { formatSpatialText(result) }.getOrDefault("")
+                        if (cont.isActive) cont.resume(formatted)
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume("")
+                    }
+                    .addOnCanceledListener {
+                        if (cont.isActive) cont.resume("")
+                    }
+            } catch (_: Throwable) {
+                if (cont.isActive) cont.resume("")
+            }
         }
 
     private fun formatSpatialText(result: Text): String {
@@ -1046,13 +1129,17 @@ object OfflineOcrEngine {
             }
         val isVoterContext = categoryKey.equals("voter_id", ignoreCase = true) ||
             lines.any { it.contains("मतदाता") || it.contains("निर्वाचन आयोग") || it.contains("Voter ID", ignoreCase = true) }
+        val isLicenseContext = categoryKey.equals("driving_license", ignoreCase = true) ||
+            DrivingLicenseCardFormatter.looksLikeDrivingLicense(cleanedRaw)
 
-        // 1. Document Numbers: distinguish Passport No. vs Voter ID No. vs Citizenship No.
+        // 1. Document Numbers: distinguish License No. vs Passport No. vs Voter ID No. vs Citizenship No.
         val citNo4SegRegex = Regex("""\b(\d{2,4}\s*[-/]\s*\d{2}\s*[-/]\s*\d{2}\s*[-/]\s*\d{3,6})\b""")
         val citNoFlexRegex = Regex("""\b(\d{2,6}\s*[-/]\s*\d{2,6}(?:\s*[-/]\s*\d{2,6}){0,2})\b""")
         val voterNoRegex = Regex("""\b(\d{7,12})\b""")
         val passportNoRegex = Regex("""\b([A-Z]{1,2}\d{6,8}|[0-9]\d{7})\b""")
-        val generalNumberRegex = Regex("""(?i)\b([A-Z]{1,3}\d{6,9}|\d{2,4}[-/]\d{2}[-/]\d{2}[-/]\d{3,6}|\d{8,12})\b""")
+        val generalNumberRegex = Regex("""(?i)\b([A-Z]{1,3}\d{6,9}|\d{2,4}[-/]\d{2}[-/]\d{2}[-/]\d{3,6}|\d{2}-\d{2}-\d{6,9}|\d{8,12})\b""")
+
+        val licenseNumber = if (isLicenseContext) DrivingLicenseCardFormatter.extractLicenseNumber(cleanedRaw) else null
 
         fun cleanNoSpaces(s: String): String = s.replace(Regex("\\s*([-/.])\\s*"), "$1").trim()
 
@@ -1112,7 +1199,7 @@ object OfflineOcrEngine {
             }
         }
 
-        // Primary Citizenship / Personal No. (for Citizenship, Voter ID, AND Passport Personal No.)
+        // Primary Citizenship / Personal No. (for Citizenship, Voter ID, Driving License, AND Passport Personal No.)
         var citizenshipNumber: String? = null
         for (i in asciiLines.indices) {
             val line = asciiLines[i]
@@ -1120,9 +1207,12 @@ object OfflineOcrEngine {
             if (lower.contains("citizenship certificate no") || lower.contains("citizenship no") ||
                 lower.contains("citizenship / personal no") || lower.contains("personal no")
             ) {
-                val hit = citNo4SegRegex.find(line)?.value
-                    ?: citNoFlexRegex.find(line)?.value
-                    ?: Regex("""\b(\d{7,14})\b""").find(line.substringAfter(":", ""))?.value
+                val seg = line.split("|").firstOrNull {
+                    it.contains("citizenship", ignoreCase = true) || it.contains("personal", ignoreCase = true)
+                } ?: line
+                val hit = citNo4SegRegex.find(seg)?.value
+                    ?: citNoFlexRegex.find(seg)?.value
+                    ?: Regex("""\b(\d{7,14})\b""").find(seg.substringAfter(":", ""))?.value
                     ?: asciiLines.getOrNull(i + 1)?.let { citNo4SegRegex.find(it)?.value ?: citNoFlexRegex.find(it)?.value }
                 if (hit != null && !isLikelyDateToken(cleanNoSpaces(hit))) {
                     citizenshipNumber = cleanNoSpaces(hit)
@@ -1157,9 +1247,10 @@ object OfflineOcrEngine {
         }
 
         val docNumber = when {
+            isLicenseContext -> licenseNumber ?: citizenshipNumber
             isPassportContext -> passportNumber ?: citizenshipNumber ?: voterIdNumber
             isVoterContext -> voterIdNumber ?: citizenshipNumber
-            else -> citizenshipNumber ?: voterIdNumber ?: passportNumber
+            else -> citizenshipNumber ?: voterIdNumber ?: passportNumber ?: licenseNumber
         } ?: asciiLines.firstNotNullOfOrNull { line ->
             val lower = line.lowercase()
             if (lower.contains("no") || lower.contains("नं") || lower.contains("id") ||
@@ -1240,13 +1331,15 @@ object OfflineOcrEngine {
             val line = asciiLines[i]
             val seg = line.split("|").firstOrNull { s ->
                 val sl = s.lowercase()
-                (sl.contains("dob") || sl.contains("date of birth") || sl.contains("जन्म")) && !sl.contains("place")
+                (sl.contains("dob") || sl.contains("d.o.b") || sl.contains("date of birth") || sl.contains("जन्म")) && !sl.contains("place")
             } ?: line
             val lower = seg.lowercase()
-            if (lower.contains("dob") || lower.contains("birth") || lower.contains("जन्म")) {
+            if (lower.contains("dob") || lower.contains("d.o.b") || lower.contains("birth") || lower.contains("जन्म")) {
                 val hit = dateRegex.find(seg)?.value
                     ?: asciiLines.getOrNull(i + 1)?.let { next ->
-                        if (!next.contains("जारी") && !next.contains("issue", ignoreCase = true)) dateRegex.find(next)?.value else null
+                        if (!next.contains("जारी") && !next.contains("issue", ignoreCase = true) && !next.contains("d.o.i", ignoreCase = true)) {
+                            dateRegex.find(next)?.value
+                        } else null
                     }
                 if (hit != null) {
                     directDobRaw = hit
@@ -1273,13 +1366,14 @@ object OfflineOcrEngine {
         }
         val dobDisplay = directDobRaw ?: dobAdIso ?: dobBsIso
 
-        // 3. Issue Date (segment-aware so "Issued: 2025-01-15 | Expiry: 2035-01-14" stays distinct!)
+        // 3. Issue Date (segment-aware so "Issued: 2025-01-15 | Expiry: 2035-01-14" & "D.O.I. | D.O.E." stay distinct!)
         var issueDate: String? = null
         for (i in asciiLines.indices) {
             val line = asciiLines[i]
             for (seg in line.split("|")) {
                 val lower = seg.lowercase()
-                val isExplicitIssue = lower.contains("issue") || lower.contains("issued") || lower.contains("जारी")
+                val isExplicitIssue = lower.contains("issue") || lower.contains("issued") ||
+                    lower.contains("d.o.i") || lower.contains("doi:") || lower.contains("जारी")
                 val isCitizenshipMiti = seg.contains("मिति") &&
                     !seg.contains("जन्म") && !seg.contains("म्याद") && !seg.contains("समाप्त")
                 if (isExplicitIssue || isCitizenshipMiti) {
@@ -1294,16 +1388,17 @@ object OfflineOcrEngine {
             if (issueDate != null) break
         }
 
-        // 4. Expiry Date (segment-aware so "Issued | Expiry" never reads the Issue Date!)
+        // 4. Expiry Date (segment-aware so "Issued | Expiry" & "D.O.I. | D.O.E." never read the Issue Date!)
         val expiryDate = asciiLines.firstNotNullOfOrNull { line ->
             line.split("|").firstNotNullOfOrNull { seg ->
                 val lower = seg.lowercase()
-                if (lower.contains("exp") || lower.contains("valid until") || lower.contains("valid upto") ||
+                if (lower.contains("exp") || lower.contains("d.o.e") || lower.contains("doe:") ||
+                    lower.contains("valid until") || lower.contains("valid upto") ||
                     lower.contains("समाप्त") || lower.contains("म्याद")
                 ) {
                     dateRegex.find(seg)?.value?.let { normalizeDateIso(it) ?: it }
                 } else null
-            } ?: if (!line.contains("|") && (line.lowercase().contains("exp") || line.lowercase().contains("valid"))) {
+            } ?: if (!line.contains("|") && (line.lowercase().contains("exp") || line.lowercase().contains("d.o.e") || line.lowercase().contains("valid"))) {
                 dateRegex.find(line)?.value?.let { normalizeDateIso(it) ?: it }
             } else null
         }
@@ -1355,7 +1450,7 @@ object OfflineOcrEngine {
         // 8. Polling Center (मतदान केन्द्र — Nepal Voter ID)
         val pollingCenter = extractPollingCenter(lines)
 
-        // 9. Issuing Authority (Citizenship, Voter ID / Election Commission, Passport, etc.)
+        // 9. Issuing Authority (Citizenship, Voter ID / Election Commission, Passport, Driving License DOTM, etc.)
         val authority = lines.firstNotNullOfOrNull { line ->
             when {
                 line.contains("जिल्ला प्रशासन कार्यालय") ->
@@ -1364,15 +1459,21 @@ object OfflineOcrEngine {
                     line.substring(line.indexOf("जिल्ला निर्वाचन कार्यालय")).substringBefore("|").trim()
                 line.contains("निर्वाचन आयोग") -> "निर्वाचन आयोग, नेपाल"
                 line.contains("Election Commission", ignoreCase = true) -> "Election Commission, Nepal"
+                line.contains("यातायात व्यवस्था कार्यालय") ->
+                    line.substring(line.indexOf("यातायात व्यवस्था कार्यालय")).substringBefore("|").trim()
+                line.contains("Transport Management Office", ignoreCase = true) ->
+                    line.substring(line.indexOf("Transport Management Office", ignoreCase = true)).substringBefore("|").trim()
                 else -> null
             }
         } ?: lines.firstNotNullOfOrNull { line ->
             val lower = line.lowercase()
             when {
-                (lower.contains("issuing authority") || lower.startsWith("authority")) && line.contains(":") ->
+                (lower.contains("issuing authority") || lower.contains("issuing office") || lower.startsWith("authority")) && line.contains(":") ->
                     valueAfterColon(line)?.substringBefore("|")?.trim()?.takeIf { isValidLabelValue(it) }
                 (lower.contains("department of passport") || lower.contains("dept. of passport") || lower.contains("mofa")) ->
                     if (line.contains(":")) valueAfterColon(line)?.substringBefore("|")?.trim() else line.trim()
+                lower.contains("dept. of transport") || lower.contains("department of transport") ->
+                    "Department of Transport Management, Nepal"
                 else -> null
             }
         } ?: lines.firstNotNullOfOrNull { line ->
@@ -1380,7 +1481,7 @@ object OfflineOcrEngine {
             when {
                 (line.contains("कार्यालय") || line.contains("विभाग")) && line.contains(":") ->
                     valueAfterColon(line)?.takeIf { isValidLabelValue(it) }
-                !isVoterContext && (line.contains("जिल्ला") || lower.contains("district")) && line.contains(":") ->
+                !isVoterContext && !isLicenseContext && (line.contains("जिल्ला") || lower.contains("district")) && line.contains(":") ->
                     valueAfterColon(line)?.let { stripInlineNepaliLabels(stripInlineEnglishLabels(it)) }
                         ?.takeIf { isValidLabelValue(it) }
                         ?.let { "जिल्ला प्रशासन कार्यालय $it" }
@@ -1389,7 +1490,7 @@ object OfflineOcrEngine {
             }
         }
 
-        // 10. Birth Place, Permanent Address, Nationality & Emergency Contact
+        // 10. Birth Place, Permanent Address, Nationality, Emergency Contact & Driving License details
         val birthPlace = extractBirthPlace(lines, asciiLines)
         val address = extractBestAddress(lines, asciiLines)
         val nationality = lines.firstNotNullOfOrNull { line ->
@@ -1403,6 +1504,20 @@ object OfflineOcrEngine {
             val lower = line.lowercase()
             if ((lower.contains("emergency contact") || lower.contains("next of kin")) && line.contains(":")) {
                 valueAfterColon(line)?.substringBefore("|")?.trim()?.takeIf { isValidLabelValue(it) }
+            } else null
+        }
+        val licenseCategories = if (isLicenseContext) {
+            DrivingLicenseCardFormatter.extractLicenseCategories(cleanedRaw).joinToString(", ").takeIf { it.isNotBlank() }
+        } else null
+        val bloodGroup = DrivingLicenseCardFormatter.extractBloodGroup(cleanedRaw)
+        val phone = asciiLines.firstNotNullOfOrNull { line ->
+            val lower = line.lowercase()
+            if (lower.contains("contact") || lower.contains("phone") || lower.contains("mobile") || lower.contains("tel") || line.contains("सम्पर्क")) {
+                val seg = line.split("|").firstOrNull { s ->
+                    val sl = s.lowercase()
+                    sl.contains("contact") || sl.contains("phone") || sl.contains("mobile") || sl.contains("tel") || s.contains("सम्पर्क")
+                } ?: line
+                Regex("""(\+?\d[\d\s-]{6,14}\d)""").find(seg)?.value?.trim()
             } else null
         }
 
@@ -1429,7 +1544,10 @@ object OfflineOcrEngine {
             detectedCitizenshipType = citizenshipType,
             detectedPollingCenter = pollingCenter,
             detectedNationality = nationality,
-            detectedEmergencyContact = emergencyContact
+            detectedEmergencyContact = emergencyContact,
+            detectedLicenseCategories = licenseCategories,
+            detectedBloodGroup = bloodGroup,
+            detectedPhone = phone
         )
     }
 
@@ -1489,7 +1607,7 @@ object OfflineOcrEngine {
             .substringBefore("|")
             .replace(
                 Regex(
-                    """(?i)\b(?:sex|gender|date\s*of\s*birth|dob|year|month|day|place\s*of\s*birth|birth\s*place|permanent\s*address|address|province|district|rural\s*municipality|sub[-\s]*metropolitan|metropolitan|municipality|vdc|ward\s*no\.?|ward|citizenship\s*(?:certificate\s*)?no\.?|voter\s*(?:id\s*)?no\.?|polling\s*(?:center|centre|station)|full\s*name|issue\s*date)\b.*$"""
+                    """(?i)\b(?:sex|gender|date\s*of\s*birth|dob|d\.o\.b|d\.o\.i|d\.o\.e|b\.g|blood\s*group|category|year|month|day|place\s*of\s*birth|birth\s*place|permanent\s*address|address|province|district|rural\s*municipality|sub[-\s]*metropolitan|metropolitan|municipality|vdc|ward\s*no\.?|ward|citizenship\s*(?:certificate\s*)?no\.?|voter\s*(?:id\s*)?no\.?|polling\s*(?:center|centre|station)|full\s*name|issue\s*date)\b.*$"""
                 ),
                 ""
             )
@@ -1514,7 +1632,8 @@ object OfflineOcrEngine {
             val line = lines[i]
             val lower = line.lowercase()
             if (lower.contains("father") || lower.contains("mother") || lower.contains("spouse") ||
-                lower.contains("officer") || lower.contains("husband") || lower.contains("wife")
+                lower.contains("officer") || lower.contains("husband") || lower.contains("wife") ||
+                lower.startsWith("f/h")
             ) {
                 continue
             }
@@ -1538,7 +1657,7 @@ object OfflineOcrEngine {
 
     private fun extractNepaliHolderName(lines: List<String>, officerStartIdx: Int): String? {
         var holderLabelIdx = -1
-        val nameLabelRegex = Regex("""(?:मतदाताको\s*नाम(?:\s*[,./]?\s*थर)?|नाम\s*[,./]\s*थर|नाम\s+थर|नाम(?=\s*[:ः]))\s*[:ः.]?\s*(.*)$""")
+        val nameLabelRegex = Regex("""(?:मतदाताको\s*नाम(?:\s*[,./]?\s*थर)?|नाम\s*[,./;]\s*थर|नाम\s+थर|नाम(?=\s*[:ः.\-]))\s*[:ः.\-]?\s*(.*)$""")
         for (i in 0 until officerStartIdx) {
             val line = lines[i]
             if (line.contains("बाबु") || line.contains("आमा") || line.contains("पिता") ||
@@ -1606,7 +1725,7 @@ object OfflineOcrEngine {
         excludeNames: Set<String> = emptySet()
     ): String? {
         val regex = when (kind) {
-            RelativeKind.FATHER -> Regex("""(?i)(?:बाबुको\s*नाम(?:\s*[,./]?\s*थर)?|पिताको\s*नाम(?:\s*[,./]?\s*थर)?|father(?:'s)?\s*name)\s*[:ः.]?\s*(.*)$""")
+            RelativeKind.FATHER -> Regex("""(?i)(?:बाबुको\s*नाम(?:\s*[,./]?\s*थर)?|पिताको\s*नाम(?:\s*[,./]?\s*थर)?|father\s*/\s*husband(?:'s)?(?:\s*name)?|f\s*/\s*h\s*name|father(?:'s)?\s*name)\s*[:ः.]?\s*(.*)$""")
             RelativeKind.MOTHER -> Regex("""(?i)(?:आमाको\s*नाम(?:\s*[,./]?\s*थर)?|माताको\s*नाम(?:\s*[,./]?\s*थर)?|mother(?:'s)?\s*name)\s*[:ः.]?\s*(.*)$""")
             RelativeKind.SPOUSE -> Regex("""(?i)(?:पति\s*[/,]?\s*पत्नीको\s*नाम(?:\s*[,./]?\s*थर)?|पति(?:को)?\s*नाम|पत्नी(?:को)?\s*नाम|spouse(?:'s)?\s*name|husband(?:'s)?\s*name|wife(?:'s)?\s*name)\s*[:ः.]?\s*(.*)$""")
         }
@@ -1952,11 +2071,20 @@ object OfflineOcrEngine {
                     "passport" -> if (isNepali) "राहदानी नं." else "Passport No"
                     "citizenship" -> if (isNepali) "नागरिकता नं." else "Citizenship No"
                     "voter_id" -> if (isNepali) "मतदाता नं." else "Voter ID No"
+                    "driving_license" -> if (isNepali) "लाइसेन्स नं. (D.L. No.)" else "D.L. No"
+                    "national_id" -> if (isNepali) "राष्ट्रिय परिचय नं. (NIN)" else "NIN"
+                    "pan_card" -> if (isNepali) "पान नं. (PAN)" else "PAN No"
                     else -> if (isNepali) "कागजात नं." else "Document No"
                 }
                 appendLine("$numLabel: $resolvedNumber")
             }
-            if ((categoryKey == "voter_id" || isPassport) && !parsed.detectedCitizenshipNumber.isNullOrBlank() &&
+            if (!parsed.detectedLicenseCategories.isNullOrBlank()) {
+                appendLine("${if (isNepali) "वर्ग (Category)" else "Category"}: ${parsed.detectedLicenseCategories}")
+            }
+            if (!parsed.detectedBloodGroup.isNullOrBlank()) {
+                appendLine("${if (isNepali) "रक्त समूह (B.G.)" else "Blood Group"}: ${parsed.detectedBloodGroup}")
+            }
+            if ((categoryKey == "voter_id" || categoryKey == "driving_license" || isPassport) && !parsed.detectedCitizenshipNumber.isNullOrBlank() &&
                 parsed.detectedCitizenshipNumber != resolvedNumber
             ) {
                 val citLabel = if (isPassport) {
@@ -1992,6 +2120,9 @@ object OfflineOcrEngine {
             }
             if (resolvedAddress.isNotBlank()) {
                 appendLine("${if (isNepali) "स्थायी ठेगाना" else "Address"}: $resolvedAddress")
+            }
+            if (!parsed.detectedPhone.isNullOrBlank()) {
+                appendLine("${if (isNepali) "सम्पर्क नं." else "Contact"}: ${parsed.detectedPhone}")
             }
             if (isPassport && !parsed.detectedEmergencyContact.isNullOrBlank()) {
                 appendLine("${if (isNepali) "आपतकालीन सम्पर्क" else "Emergency Contact"}: ${parsed.detectedEmergencyContact}")

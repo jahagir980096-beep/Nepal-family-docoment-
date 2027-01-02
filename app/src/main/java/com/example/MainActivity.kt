@@ -744,6 +744,7 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
     }
 
     shareTarget?.let { target ->
+        val targetHasExpiry = com.example.data.DocumentSideConfig.hasExpiryDate(target.categoryKey)
         ShareDocumentDialog(
             docName = target.document.name,
             docNumber = target.document.documentNumber,
@@ -756,10 +757,13 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
             categoryKey = target.categoryKey,
             issueDateAdIso = target.document.issueDateAdIso,
             issueDateBsIso = target.document.issueDateBsIso,
-            expiryDateAdIso = target.document.expiryDateAdIso,
-            expiryDateBsIso = target.document.expiryDateBsIso,
+            expiryDateAdIso = if (targetHasExpiry) target.document.expiryDateAdIso else null,
+            expiryDateBsIso = if (targetHasExpiry) target.document.expiryDateBsIso else null,
             issuingAuthority = target.document.issuingAuthority,
             notes = target.document.notes,
+            memberDobAdIso = target.memberDobAdIso,
+            memberDobBsIso = target.memberDobBsIso,
+            memberAddress = target.memberAddress.takeIf { it.isNotBlank() },
             onDismiss = { shareTarget = null }
         )
     }

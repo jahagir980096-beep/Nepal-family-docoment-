@@ -53,7 +53,11 @@ data class DocumentWithStatus(
     val categoryNameEn: String,
     val categoryNameNe: String,
     val status: DocumentStatus,
-    val daysToExpiry: Long?
+    val daysToExpiry: Long?,
+    val memberDobAdIso: String? = null,
+    val memberDobBsIso: String? = null,
+    val memberAddress: String = "",
+    val memberGender: String = ""
 )
 
 data class UpcomingBirthday(
@@ -254,14 +258,19 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 days <= 30 -> DocumentStatus.EXPIRING_SOON
                 else -> DocumentStatus.VALID
             }
+            val member = doc.memberId?.let { memberMap[it] }
             DocumentWithStatus(
                 document = doc,
-                memberName = doc.memberId?.let { memberMap[it]?.fullName },
+                memberName = member?.fullName,
                 categoryKey = cat?.key ?: "other",
                 categoryNameEn = cat?.nameEn ?: "Other Documents",
                 categoryNameNe = cat?.nameNe ?: "अन्य कागजात",
                 status = status,
-                daysToExpiry = days
+                daysToExpiry = days,
+                memberDobAdIso = member?.dobAdIso,
+                memberDobBsIso = member?.dobBsIso,
+                memberAddress = member?.address.orEmpty(),
+                memberGender = member?.gender.orEmpty()
             )
         }
     }.flowOn(Dispatchers.Default)

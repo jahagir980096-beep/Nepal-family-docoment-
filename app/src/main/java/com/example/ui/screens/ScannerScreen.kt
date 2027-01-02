@@ -168,6 +168,7 @@ fun ScannerScreen(
 
     LaunchedEffect(previewSourceBitmap, cropBounds, cropMargin, brightness, contrast, filterMode) {
         val src = previewSourceBitmap ?: return@LaunchedEffect
+        if (src.isRecycled) return@LaunchedEffect
         if (editedBitmap != null) delay(30)
         val inset = cropMargin.coerceIn(0f, 0.2f)
         val effectiveCrop = CropBounds(
@@ -176,53 +177,67 @@ fun ScannerScreen(
             rightFraction = (cropBounds.rightFraction - inset).coerceAtLeast(0.6f),
             bottomFraction = (cropBounds.bottomFraction - inset).coerceAtLeast(0.6f)
         )
-        editedBitmap = ImageProcessor.applyEditsAsync(
-            source = src,
-            crop = effectiveCrop,
-            brightness = brightness,
-            contrast = contrast,
-            autoEnhance = filterMode != ScanFilterMode.ORIGINAL,
-            filterMode = filterMode
-        )
+        editedBitmap = runCatching {
+            ImageProcessor.applyEditsAsync(
+                source = src,
+                crop = effectiveCrop,
+                brightness = brightness,
+                contrast = contrast,
+                autoEnhance = filterMode != ScanFilterMode.ORIGINAL,
+                filterMode = filterMode
+            )
+        }.getOrDefault(src)
     }
 
     suspend fun ingestScannedBitmap(loaded: Bitmap) {
         isAutoScanning = true
-        val auto = ImageProcessor.runAutoScan(loaded, filterMode = ScanFilterMode.ORIGINAL)
-        val fastPreview = withContext(Dispatchers.Default) {
-            ImageProcessor.scaleDownForPreview(auto.bitmap, maxDimension = 960)
+        try {
+            val auto = ImageProcessor.runAutoScan(loaded, filterMode = ScanFilterMode.ORIGINAL)
+            val fastPreview = withContext(Dispatchers.Default) {
+                ImageProcessor.scaleDownForPreview(auto.bitmap, maxDimension = 960)
+            }
+            rawBitmap = auto.bitmap
+            previewSourceBitmap = fastPreview
+            cropBounds = CropBounds()
+            cropMargin = 0f
+            brightness = 0f
+            contrast = 1.05f
+            filterMode = ScanFilterMode.MAGIC_COLOR
+            ocrText = ""
+            scanStatusHint = buildString {
+                if (auto.rotatedDegrees != 0f) {
+                    append(if (s.isNepali) "फोटो सीधा गरियो (${auto.rotatedDegrees.toInt()}°)" else "Auto-rotated ${auto.rotatedDegrees.toInt()}°")
+                }
+                if (auto.perspectiveWarped) {
+                    if (isNotEmpty()) append(" • ")
+                    append(if (s.isNepali) "किनारा स्वतः मिलाइयो" else "Edges straightened")
+                }
+                if (isEmpty()) {
+                    append(if (s.isNepali) "क्लियर स्क्यान तयार छ" else "Clear scan ready")
+                }
+            }
+        } catch (_: Throwable) {
+            rawBitmap = loaded
+            previewSourceBitmap = loaded
+            ocrText = ""
+            scanStatusHint = if (s.isNepali) "फोटो लोड भयो" else "Photo loaded"
+        } finally {
+            isAutoScanning = false
         }
-        rawBitmap = auto.bitmap
-        previewSourceBitmap = fastPreview
-        cropBounds = CropBounds()
-        cropMargin = 0f
-        brightness = 0f
-        contrast = 1.05f
-        filterMode = ScanFilterMode.MAGIC_COLOR
-        ocrText = ""
-        scanStatusHint = buildString {
-            if (auto.rotatedDegrees != 0f) {
-                append(if (s.isNepali) "फोटो सीधा गरियो (${auto.rotatedDegrees.toInt()}°)" else "Auto-rotated ${auto.rotatedDegrees.toInt()}°")
-            }
-            if (auto.perspectiveWarped) {
-                if (isNotEmpty()) append(" • ")
-                append(if (s.isNepali) "किनारा स्वतः मिलाइयो" else "Edges straightened")
-            }
-            if (isEmpty()) {
-                append(if (s.isNepali) "क्लियर स्क्यान तयार छ" else "Clear scan ready")
-            }
-        }
-        isAutoScanning = false
     }
 
     val galleryPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
                 isAutoScanning = true
-                val bmp = ImageProcessor.loadCorrectedBitmap(context, uri)
-                if (bmp != null) {
-                    ingestScannedBitmap(bmp)
-                } else {
+                try {
+                    val bmp = ImageProcessor.loadCorrectedBitmap(context, uri)
+                    if (bmp != null) {
+                        ingestScannedBitmap(bmp)
+                    }
+                } catch (_: Throwable) {
+                    // Handled safely in finally
+                } finally {
                     isAutoScanning = false
                 }
             }
@@ -466,29 +481,35 @@ fun ScannerScreen(
                                 object : ImageCapture.OnImageSavedCallback {
                                     override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                                         scope.launch {
-                                            val bmp = ImageProcessor.loadCorrectedBitmap(context, Uri.fromFile(tempFile))
-                                            isCapturing = false
-                                            if (bmp != null) {
-                                                ingestScannedBitmap(bmp)
-                                            } else {
-                                                cameraError = if (s.isNepali) "फोटो पढ्न सकिएन। ग्यालरीबाट छान्नुहोस्।"
-                                                else "Could not read photo. Please try again or pick from Gallery."
+                                            try {
+                                                val bmp = ImageProcessor.loadCorrectedBitmap(context, Uri.fromFile(tempFile))
+                                                if (bmp != null) {
+                                                    ingestScannedBitmap(bmp)
+                                                } else {
+                                                    cameraError = if (s.isNepali) "फोटो पढ्न सकिएन। ग्यालरीबाट छान्नुहोस्।"
+                                                    else "Could not read photo. Please try again or pick from Gallery."
+                                                }
+                                            } catch (_: Throwable) {
+                                                cameraError = if (s.isNepali) "फोटो प्रशोधन गर्न सकिएन। ग्यालरीबाट छान्नुहोस्।"
+                                                else "Could not process photo. Try picking from Gallery."
+                                            } finally {
+                                                isCapturing = false
+                                                runCatching { tempFile.delete() }
                                             }
-                                            tempFile.delete()
                                         }
                                     }
 
                                     override fun onError(exception: ImageCaptureException) {
                                         isCapturing = false
-                                        tempFile.delete()
+                                        runCatching { tempFile.delete() }
                                         cameraError = if (s.isNepali) "फोटो खिच्न सकिएन। ग्यालरी वा PDF प्रयोग गर्नुहोस्।"
                                         else "Capture failed. Try Gallery or PDF below."
                                     }
                                 }
                             )
-                        } catch (_: Exception) {
+                        } catch (_: Throwable) {
                             isCapturing = false
-                            tempFile.delete()
+                            runCatching { tempFile.delete() }
                             cameraError = if (s.isNepali) "क्यामेरा तयार छैन। ग्यालरी वा PDF प्रयोग गर्नुहोस्।"
                             else "Camera is not ready. Try Gallery or PDF below."
                         }
@@ -566,26 +587,32 @@ fun ScannerScreen(
                 Row {
                     IconButton(onClick = {
                         val curRaw = rawBitmap ?: return@IconButton
+                        if (curRaw.isRecycled) return@IconButton
                         scope.launch {
-                            val (rotRaw, rotPrev) = withContext(Dispatchers.Default) {
-                                val r = ImageProcessor.rotateBitmap(curRaw, -90f)
-                                r to ImageProcessor.scaleDownForPreview(r, maxDimension = 960)
+                            runCatching {
+                                val (rotRaw, rotPrev) = withContext(Dispatchers.Default) {
+                                    val r = ImageProcessor.rotateBitmap(curRaw, -90f)
+                                    r to ImageProcessor.scaleDownForPreview(r, maxDimension = 960)
+                                }
+                                rawBitmap = rotRaw
+                                previewSourceBitmap = rotPrev
                             }
-                            rawBitmap = rotRaw
-                            previewSourceBitmap = rotPrev
                         }
                     }) {
                         Icon(Icons.AutoMirrored.Outlined.RotateLeft, contentDescription = s.rotateLeft, tint = CrimsonPrimary)
                     }
                     IconButton(onClick = {
                         val curRaw = rawBitmap ?: return@IconButton
+                        if (curRaw.isRecycled) return@IconButton
                         scope.launch {
-                            val (rotRaw, rotPrev) = withContext(Dispatchers.Default) {
-                                val r = ImageProcessor.rotateBitmap(curRaw, 90f)
-                                r to ImageProcessor.scaleDownForPreview(r, maxDimension = 960)
+                            runCatching {
+                                val (rotRaw, rotPrev) = withContext(Dispatchers.Default) {
+                                    val r = ImageProcessor.rotateBitmap(curRaw, 90f)
+                                    r to ImageProcessor.scaleDownForPreview(r, maxDimension = 960)
+                                }
+                                rawBitmap = rotRaw
+                                previewSourceBitmap = rotPrev
                             }
-                            rawBitmap = rotRaw
-                            previewSourceBitmap = rotPrev
                         }
                     }) {
                         Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = s.rotateRight, tint = CrimsonPrimary)
@@ -698,16 +725,22 @@ fun ScannerScreen(
                         enabled = !isOcrBusy && editedBitmap != null,
                         onClick = {
                             val bmp = editedBitmap ?: return@OutlinedButton
+                            if (bmp.isRecycled) return@OutlinedButton
                             scope.launch {
                                 isOcrBusy = true
-                                val res = OfflineOcrEngine.recognizeText(
-                                    bitmap = bmp,
-                                    mode = ocrMode,
-                                    categoryKey = categoryKey,
-                                    side = scanSide
-                                )
-                                ocrText = res.fullText.ifBlank { s.ocrNoText }
-                                isOcrBusy = false
+                                try {
+                                    val res = OfflineOcrEngine.recognizeText(
+                                        bitmap = bmp,
+                                        mode = ocrMode,
+                                        categoryKey = categoryKey,
+                                        side = scanSide
+                                    )
+                                    ocrText = res.fullText.ifBlank { s.ocrNoText }
+                                } catch (_: Throwable) {
+                                    ocrText = s.ocrNoText
+                                } finally {
+                                    isOcrBusy = false
+                                }
                             }
                         },
                         modifier = Modifier.fillMaxWidth().testTag("run_ocr_button"),
@@ -739,29 +772,34 @@ fun ScannerScreen(
                 enabled = !isSaving && rawBitmap != null,
                 onClick = {
                     val fullRaw = rawBitmap ?: return@Button
+                    if (fullRaw.isRecycled) return@Button
                     scope.launch {
                         isSaving = true
-                        val inset = cropMargin.coerceIn(0f, 0.2f)
-                        val effectiveCrop = CropBounds(
-                            leftFraction = (cropBounds.leftFraction + inset).coerceAtMost(0.4f),
-                            topFraction = (cropBounds.topFraction + inset).coerceAtMost(0.4f),
-                            rightFraction = (cropBounds.rightFraction - inset).coerceAtLeast(0.6f),
-                            bottomFraction = (cropBounds.bottomFraction - inset).coerceAtLeast(0.6f)
-                        )
-                        val hdBitmap = ImageProcessor.applyEditsAsync(
-                            source = fullRaw,
-                            crop = effectiveCrop,
-                            brightness = brightness,
-                            contrast = contrast,
-                            autoEnhance = filterMode != ScanFilterMode.ORIGINAL,
-                            filterMode = filterMode
-                        )
-                        val file = repository.newVaultImageFile(if (scanSide == "BACK") "back" else "front")
-                        val path = ImageProcessor.saveBitmapHdJpeg(hdBitmap, file, quality = 94)
-                        if (hdBitmap !== fullRaw) hdBitmap.recycle()
-                        val cleanOcr = ocrText.takeIf { it.isNotBlank() && it != s.ocrNoText }
-                        isSaving = false
-                        onResultSaved(path, scanSide, cleanOcr, null)
+                        try {
+                            val inset = cropMargin.coerceIn(0f, 0.2f)
+                            val effectiveCrop = CropBounds(
+                                leftFraction = (cropBounds.leftFraction + inset).coerceAtMost(0.4f),
+                                topFraction = (cropBounds.topFraction + inset).coerceAtMost(0.4f),
+                                rightFraction = (cropBounds.rightFraction - inset).coerceAtLeast(0.6f),
+                                bottomFraction = (cropBounds.bottomFraction - inset).coerceAtLeast(0.6f)
+                            )
+                            val hdBitmap = ImageProcessor.applyEditsAsync(
+                                source = fullRaw,
+                                crop = effectiveCrop,
+                                brightness = brightness,
+                                contrast = contrast,
+                                autoEnhance = filterMode != ScanFilterMode.ORIGINAL,
+                                filterMode = filterMode
+                            )
+                            val file = repository.newVaultImageFile(if (scanSide == "BACK") "back" else "front")
+                            val path = ImageProcessor.saveBitmapHdJpeg(hdBitmap, file, quality = 94)
+                            if (hdBitmap !== fullRaw && !hdBitmap.isRecycled) hdBitmap.recycle()
+                            val cleanOcr = ocrText.takeIf { it.isNotBlank() && it != s.ocrNoText }
+                            isSaving = false
+                            onResultSaved(path, scanSide, cleanOcr, null)
+                        } catch (_: Throwable) {
+                            isSaving = false
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(54.dp).testTag("save_scan_button"),

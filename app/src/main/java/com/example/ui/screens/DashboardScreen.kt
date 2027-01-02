@@ -730,7 +730,7 @@ fun DashboardScreen(
                 Spacer(Modifier.height(8.dp))
             }
             items(
-                items = (summary.todayBirthdays + summary.upcomingBirthdays).take(4),
+                items = (summary.todayBirthdays + summary.upcomingBirthdays).distinctBy { it.member.id }.take(4),
                 key = { "bd_${it.member.id}" },
                 contentType = { "birthday_card" }
             ) { bd ->
@@ -826,7 +826,7 @@ fun DashboardScreen(
             }
         } else {
             items(
-                items = summary.alertDocs.take(6),
+                items = summary.alertDocs.distinctBy { it.document.id }.take(6),
                 key = { "alert_${it.document.id}" },
                 contentType = { "alert_card" }
             ) { item ->

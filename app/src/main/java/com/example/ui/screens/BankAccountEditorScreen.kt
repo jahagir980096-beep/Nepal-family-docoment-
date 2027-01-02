@@ -560,9 +560,10 @@ fun BankAccountEditorScreen(
                             .clickable { qrPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                         contentAlignment = Alignment.Center
                     ) {
-                        if (!qrImagePath.isNullOrBlank() && File(qrImagePath!!).exists()) {
+                        val qrFile = qrImagePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.isFile }
+                        if (qrFile != null) {
                             AsyncImage(
-                                model = File(qrImagePath!!),
+                                model = qrFile,
                                 contentDescription = "Bank QR",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()

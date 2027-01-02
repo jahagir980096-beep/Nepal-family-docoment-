@@ -35,10 +35,12 @@ object PassportCardFormatter {
 
     fun formatFrontCompact(
         rawText: String,
-        fallback: CitizenshipFallbackContext = CitizenshipFallbackContext()
+        fallback: CitizenshipFallbackContext = CitizenshipFallbackContext(),
+        forceFormat: Boolean = false
     ): String {
         val trimmed = rawText.trim()
-        val alreadyFormatted = trimmed.startsWith("GOVERNMENT OF NEPAL • MINISTRY OF FOREIGN AFFAIRS")
+        val alreadyFormatted = trimmed.startsWith("GOVERNMENT OF NEPAL • MINISTRY OF FOREIGN AFFAIRS") &&
+            trimmed.contains("NEPAL PASSPORT")
         if (alreadyFormatted && fallback == CitizenshipFallbackContext()) return trimmed
 
         // First run essential MRZ + multi-column field extraction on raw OCR
@@ -52,12 +54,16 @@ object PassportCardFormatter {
 
         val passportNo = parsed.detectedPassportNumber?.takeIf { it.isNotBlank() }
             ?: kv["Passport No"]?.takeIf { it.isNotBlank() }
+            ?: kv["Passport No."]?.takeIf { it.isNotBlank() }
             ?: fallback.docNumber.takeIf { it.isNotBlank() && !it.contains("-") }
             ?: parsed.documentNumber?.takeIf { it.isNotBlank() }
+            ?: fallback.docNumber.takeIf { it.isNotBlank() }
 
         val fullName = parsed.detectedName?.takeIf { it.isNotBlank() }
             ?: kv["Name"]?.takeIf { it.isNotBlank() }
+            ?: kv["Full Name"]?.takeIf { it.isNotBlank() }
             ?: fallback.holderNameEn.takeIf { it.isNotBlank() }
+            ?: fallback.holderNameNe.takeIf { it.isNotBlank() }
 
         val sex = normalizeSexLabel(parsed.detectedGender ?: kv["Sex"] ?: fallback.gender)
         val nationality = (parsed.detectedNationality ?: kv["Nationality"])
@@ -65,27 +71,35 @@ object PassportCardFormatter {
             ?.let { if (it == "NPL" || it == "NEP") "NEPALESE (NPL)" else it }
         val dob = parsed.detectedDobAd?.takeIf { it.isNotBlank() }
             ?: kv["Date of Birth"]?.takeIf { it.isNotBlank() }
+            ?: kv["DOB (AD)"]?.takeIf { it.isNotBlank() }
             ?: parsed.detectedDob?.takeIf { it.isNotBlank() }
             ?: fallback.dobAdIso.takeIf { it.isNotBlank() }
+            ?: fallback.dobBsIso.takeIf { it.isNotBlank() }?.let {
+                com.example.util.BsDate.parseOrNull(it)?.let { bs -> com.example.util.NepaliCalendar.bsToAdIso(bs) }
+            }
         val birthPlace = parsed.detectedBirthPlace?.takeIf { it.isNotBlank() }
             ?: kv["Place of Birth"]?.takeIf { it.isNotBlank() }
             ?: fallback.birthPlace.takeIf { it.isNotBlank() }
-        val personalNo = parsed.detectedCitizenshipNumber?.takeIf { it.isNotBlank() }
-            ?: kv["Citizenship / Personal No"]?.takeIf { it.isNotBlank() }
-            ?: fallback.citizenshipNumber.takeIf { it.isNotBlank() }
+        val personalNo = parsed.detectedCitizenshipNumber?.takeIf { it.isNotBlank() && it != passportNo }
+            ?: kv["Citizenship / Personal No"]?.takeIf { it.isNotBlank() && it != passportNo }
+            ?: kv["Citizenship / Personal No."]?.takeIf { it.isNotBlank() && it != passportNo }
+            ?: fallback.citizenshipNumber.takeIf { it.isNotBlank() && it != passportNo }
         val issueDate = parsed.detectedIssueDate?.takeIf { it.isNotBlank() }
             ?: kv["Date of Issue"]?.takeIf { it.isNotBlank() }
+            ?: kv["Issued"]?.takeIf { it.isNotBlank() }
             ?: fallback.issueDateAdIso.takeIf { it.isNotBlank() }
         val expiryDate = parsed.detectedExpiryDate?.takeIf { it.isNotBlank() }
             ?: kv["Date of Expiry"]?.takeIf { it.isNotBlank() }
+            ?: kv["Expiry"]?.takeIf { it.isNotBlank() }
             ?: fallback.expiryDateAdIso.takeIf { it.isNotBlank() }
         val authority = parsed.detectedAuthority?.takeIf { it.isNotBlank() }
             ?: kv["Authority"]?.takeIf { it.isNotBlank() }
             ?: fallback.authority.takeIf { it.isNotBlank() }
             ?: if (passportNo != null) "MOFA, Dept. of Passports" else null
 
-        val meaningfulCount = listOfNotNull(passportNo, fullName, dob, expiryDate, personalNo).size
-        if (meaningfulCount < 2) return structured.ifBlank { trimmed }
+        val meaningfulCount = listOfNotNull(passportNo, fullName, dob, expiryDate, personalNo, issueDate).size
+        if (!forceFormat && meaningfulCount < 2) return structured.ifBlank { trimmed }
+        if (forceFormat && meaningfulCount == 0 && structured.isBlank() && trimmed.isBlank()) return ""
 
         return buildString {
             appendLine("GOVERNMENT OF NEPAL • MINISTRY OF FOREIGN AFFAIRS")
@@ -122,12 +136,16 @@ object PassportCardFormatter {
             if (!authority.isNullOrBlank()) {
                 appendLine("Authority: $authority")
             }
+            if (meaningfulCount == 0 && structured.isNotBlank()) {
+                structured.lines().map { it.trim() }.filter { it.isNotBlank() }.take(6).forEach { appendLine(it) }
+            }
         }.trim()
     }
 
     fun formatBackCompact(
         rawText: String,
-        fallback: CitizenshipFallbackContext = CitizenshipFallbackContext()
+        fallback: CitizenshipFallbackContext = CitizenshipFallbackContext(),
+        forceFormat: Boolean = false
     ): String {
         val trimmed = rawText.trim()
         val alreadyFormatted = trimmed.startsWith("Nepal Passport (Address Page)")
@@ -142,6 +160,7 @@ object PassportCardFormatter {
         val kv = extractKeyValues(structured)
 
         val address = kv["Address"]?.takeIf { it.isNotBlank() }
+            ?: kv["Permanent Address"]?.takeIf { it.isNotBlank() }
             ?: parsed.detectedAddress?.takeIf { it.isNotBlank() }
             ?: fallback.address.takeIf { it.isNotBlank() }
         val father = kv["Father's Name"]?.takeIf { it.isNotBlank() }
@@ -157,9 +176,12 @@ object PassportCardFormatter {
             ?: parsed.detectedEmergencyContact?.takeIf { it.isNotBlank() }
         val relation = kv["Relation"]?.takeIf { it.isNotBlank() }
         val phone = kv["Phone"]?.takeIf { it.isNotBlank() }
+            ?: parsed.detectedPhone?.takeIf { it.isNotBlank() }
+            ?: fallback.phone.takeIf { it.isNotBlank() }
 
         val meaningfulCount = listOfNotNull(address, father, mother, spouse, emergencyContact, phone).size
-        if (meaningfulCount < 1) return structured.ifBlank { trimmed }
+        if (!forceFormat && meaningfulCount < 1) return structured.ifBlank { trimmed }
+        if (forceFormat && meaningfulCount == 0 && structured.isBlank() && trimmed.isBlank()) return ""
 
         return buildString {
             appendLine("Nepal Passport (Address Page)")
