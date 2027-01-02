@@ -40,13 +40,30 @@ class VaultRepository(
 
     private val seedMutex = Mutex()
 
+    @Volatile
+    private var categoriesVerified = false
+
     suspend fun ensureCategoriesSeeded() = withContext(Dispatchers.IO) {
+        if (categoriesVerified) return@withContext
         seedMutex.withLock {
+            if (categoriesVerified) return@withContext
+            val snapshot = dao.getAllCategoriesOnce()
+            val defaults = snapshot.filter { !it.isCustom }
+            val groupedDefaults = defaults.groupBy { it.key }
+            val hasDuplicates = groupedDefaults.values.any { it.size > 1 }
+            val existingKeys = groupedDefaults.keys
+            val hasMissing = DefaultCategories.seed.any { it.key !in existingKeys }
+
+            if (!hasDuplicates && !hasMissing) {
+                categoriesVerified = true
+                return@withContext
+            }
+
             database.withTransaction {
                 val all = dao.getAllCategoriesOnce()
                 // Safely deduplicate any duplicate default categories created by prior race conditions
-                val groupedDefaults = all.filter { !it.isCustom }.groupBy { it.key }
-                groupedDefaults.forEach { (_, entries) ->
+                val grouped = all.filter { !it.isCustom }.groupBy { it.key }
+                grouped.forEach { (_, entries) ->
                     if (entries.size > 1) {
                         val keeper = entries.minBy { it.id }
                         entries.filter { it.id != keeper.id }.forEach { dup ->
@@ -55,12 +72,13 @@ class VaultRepository(
                         }
                     }
                 }
-                val existingKeys = dao.getAllCategoriesOnce().map { it.key }.toSet()
-                val missing = DefaultCategories.seed.filter { it.key !in existingKeys }
+                val keysAfter = dao.getAllCategoriesOnce().map { it.key }.toSet()
+                val missing = DefaultCategories.seed.filter { it.key !in keysAfter }
                 if (missing.isNotEmpty()) {
                     dao.insertCategories(missing)
                 }
             }
+            categoriesVerified = true
         }
     }
 
@@ -167,7 +185,8 @@ class VaultRepository(
         }
         val dbFile = context.getDatabasePath("nepali_family_vault.db")
         val dbSize = if (dbFile.exists()) dbFile.length() else 0L
-        dbSize + dirSize(vaultDocsDir) + dirSize(vaultPdfsDir) + dirSize(autoBackupDir)
+        val intruderDir = com.example.security.IntruderAlertManager.intruderDir(context)
+        dbSize + dirSize(vaultDocsDir) + dirSize(vaultPdfsDir) + dirSize(autoBackupDir) + dirSize(intruderDir)
     }
 
     suspend fun replaceAllFromRestore(

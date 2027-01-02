@@ -68,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -88,6 +89,8 @@ import com.example.ui.theme.CrimsonDeep
 import com.example.ui.theme.CrimsonPrimary
 import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.isAsciiIdCode
+import com.example.ui.theme.numberFamilyForContent
 import com.example.ui.theme.PearlBackground
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.StatusExpired
@@ -577,7 +580,6 @@ fun DocumentsScreen(
                         }
                         val secondaryParts = if (activeCategory != null) {
                             listOfNotNull(
-                                doc.documentNumber.takeIf { it.isNotBlank() },
                                 doc.name.takeIf { !it.equals(primaryTitle, ignoreCase = true) && it.isNotBlank() },
                                 doc.issuingAuthority.takeIf { it.isNotBlank() }
                             )
@@ -673,10 +675,12 @@ fun DocumentsScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    if (activeCategory == null && doc.documentNumber.isNotBlank()) {
+                                    if (doc.documentNumber.isNotBlank()) {
                                         Text(
                                             text = doc.documentNumber,
-                                            fontFamily = JetBrainsMonoFamily,
+                                            fontFamily = numberFamilyForContent(doc.documentNumber),
+                                            letterSpacing = if (isAsciiIdCode(doc.documentNumber)) 0.7.sp else 0.sp,
+                                            fontWeight = FontWeight.SemiBold,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = CrimsonPrimary,
                                             maxLines = 1,

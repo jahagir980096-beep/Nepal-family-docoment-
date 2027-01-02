@@ -1,6 +1,7 @@
 package com.example
 
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -43,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -93,6 +95,8 @@ class MainActivity : FragmentActivity() {
             val hasRecovery by viewModel.hasRecovery.collectAsStateWithLifecycle()
             val updateState by viewModel.updateState.collectAsStateWithLifecycle()
             val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
+            val discoveredBackups by viewModel.discoveredBackups.collectAsStateWithLifecycle()
+            val isEnteringGuest by viewModel.isEnteringGuest.collectAsStateWithLifecycle()
             val isNepali = settings.languageCode == "ne"
             val strings = if (isNepali) NepaliStrings else EnglishStrings
 
@@ -107,15 +111,21 @@ class MainActivity : FragmentActivity() {
                             hasRecovery = hasRecovery,
                             recoveryQuestionIndex = settings.recoveryQuestionIndex,
                             githubRepoSlug = settings.githubRepoSlug,
+                            backupGmailAddress = settings.backupGmailAddress,
+                            discoveredBackups = discoveredBackups,
                             updateState = updateState,
                             downloadState = downloadState,
+                            onRefreshBackups = { viewModel.refreshDiscoveredBackups() },
+                            onRestoreFromLogin = { uri, pw, cb -> viewModel.restoreBackupFromLogin(uri, pw, cb) },
+                            onBackupFromLogin = { pin, pw, uri, cb -> viewModel.backupFromLogin(pin, pw, uri, cb) },
                             onCheckUpdates = { viewModel.checkForUpdates(it) },
                             onDownloadUpdate = { url, tag -> viewModel.startUpdateDownload(url, tag) },
                             onOpenDownloadedUpdate = { id, name -> viewModel.openDownloadedUpdate(id, name) },
                             onLanguageChange = { viewModel.setLanguage(it) },
-                            onCreateAccount = { name, contact, pin, qIdx, ans ->
-                                viewModel.createAccountAndPin(name, contact, pin, qIdx, ans) {}
+                            onCreateAccount = { name, contact, pin, qIdx, ans, enableBiometric ->
+                                viewModel.createAccountAndPin(name, contact, pin, qIdx, ans, enableBiometric) {}
                             },
+                            isEnteringGuest = isEnteringGuest,
                             onContinueAsGuest = {
                                 viewModel.enterGuestMode()
                             },
@@ -127,6 +137,9 @@ class MainActivity : FragmentActivity() {
                             },
                             onRecoverPin = { ans, newPin, cb ->
                                 viewModel.verifyRecoveryAndResetPin(ans, newPin, cb)
+                            },
+                            onIntruderAttempt = { attemptedPin, attemptNumber, owner ->
+                                viewModel.onWrongPinThresholdReached(attemptedPin, attemptNumber, owner)
                             }
                         )
                     } else {
@@ -213,6 +226,7 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                     }
                                     currentScreen = tab.screen
                                 },
+                                modifier = Modifier.testTag("nav_tab_${tab.screen.name.lowercase()}"),
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) tab.iconFilled else tab.iconOutlined,
@@ -251,6 +265,7 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                             }
                                             currentScreen = tab.screen
                                         },
+                                        modifier = Modifier.testTag("nav_tab_${tab.screen.name.lowercase()}"),
                                         icon = {
                                             Icon(
                                                 imageVector = if (selected) tab.iconFilled else tab.iconOutlined,
@@ -269,6 +284,22 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                         }
                     }
                 ) { innerPadding ->
+                    BackHandler(enabled = shareTarget != null) {
+                        shareTarget = null
+                    }
+                    BackHandler(
+                        enabled = shareTarget == null &&
+                            (currentScreen == AppScreen.FAMILY ||
+                                currentScreen == AppScreen.DOCUMENTS ||
+                                currentScreen == AppScreen.SETTINGS)
+                    ) {
+                        if (currentScreen == AppScreen.DOCUMENTS) {
+                            viewModel.setCategoryFilter(null)
+                            viewModel.setMemberFilter(null)
+                            viewModel.updateSearchQuery("")
+                        }
+                        currentScreen = AppScreen.HOME
+                    }
                     when (currentScreen) {
                         AppScreen.HOME -> {
                             val summary by viewModel.dashboardSummary.collectAsStateWithLifecycle()
@@ -276,6 +307,7 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                             val documents by viewModel.documents.collectAsStateWithLifecycle()
                             val settings by viewModel.settings.collectAsStateWithLifecycle()
                             val isGuestDemoMode by viewModel.isGuestDemoMode.collectAsStateWithLifecycle()
+                            val intruderAlerts by viewModel.intruderAlerts.collectAsStateWithLifecycle()
                             DashboardScreen(
                                 summary = summary,
                                 categories = categories,
@@ -324,6 +356,9 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                     previousScreenBeforeCardView = AppScreen.HOME
                                     currentScreen = AppScreen.DOC_CARD_VIEW
                                 },
+                                intruderAlerts = intruderAlerts,
+                                onDeleteIntruderAlert = { viewModel.deleteIntruderAlert(it) },
+                                onClearAllIntruderAlerts = { viewModel.clearAllIntruderAlerts() },
                                 contentPadding = innerPadding
                             )
                         }
@@ -411,14 +446,20 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                             val storageBytes by viewModel.storageBytes.collectAsStateWithLifecycle()
                             val updateState by viewModel.updateState.collectAsStateWithLifecycle()
                             val downloadState by viewModel.downloadState.collectAsStateWithLifecycle()
+                            val intruderAlerts by viewModel.intruderAlerts.collectAsStateWithLifecycle()
+                            val isGuestDemoMode by viewModel.isGuestDemoMode.collectAsStateWithLifecycle()
                             SettingsScreen(
                                 settings = settings,
                                 storageBytes = storageBytes,
                                 updateState = updateState,
                                 downloadState = downloadState,
+                                isGuestDemoMode = isGuestDemoMode,
                                 onLanguageChange = { viewModel.setLanguage(it) },
                                 onUpdateProfile = { name, contact -> viewModel.updateAccountProfile(name, contact) },
                                 onChangePin = { cur, newPin, cb -> viewModel.changePin(cur, newPin, cb) },
+                                onUpdateRecoveryQuestion = { curPin, qIdx, ans, cb ->
+                                    viewModel.updateRecoveryQuestion(curPin, qIdx, ans, cb)
+                                },
                                 onBiometricToggle = { viewModel.setBiometricEnabled(it) },
                                 onAutoLockChange = { viewModel.setAutoLockSeconds(it) },
                                 onLockNow = { viewModel.lockVault() },
@@ -442,6 +483,11 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                 onCheckUpdates = { viewModel.checkForUpdates(it) },
                                 onDownloadUpdate = { url, tag -> viewModel.startUpdateDownload(url, tag) },
                                 onOpenDownloadedUpdate = { id, name -> viewModel.openDownloadedUpdate(id, name) },
+                                intruderAlerts = intruderAlerts,
+                                onIntruderSelfieToggle = { viewModel.setIntruderSelfieEnabled(it) },
+                                onDeleteIntruderAlert = { viewModel.deleteIntruderAlert(it) },
+                                onClearAllIntruderAlerts = { viewModel.clearAllIntruderAlerts() },
+                                onRefreshMetrics = { viewModel.refreshSettingsMetrics() },
                                 onShowToast = { viewModel.showToast(it) },
                                 contentPadding = innerPadding
                             )

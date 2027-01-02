@@ -1,5 +1,6 @@
 package com.example.security
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -8,6 +9,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.example.BuildConfig
+import com.example.data.local.AccountBackupSnapshot
 import com.example.data.local.DocumentCategoryEntity
 import com.example.data.local.DocumentEntity
 import com.example.data.local.FamilyMemberEntity
@@ -42,7 +44,17 @@ data class RestoreResult(
     val memberCount: Int,
     val documentCount: Int,
     val filesRestored: Int,
-    val backupCreatedAt: Long
+    val backupCreatedAt: Long,
+    val accountRestored: Boolean = false,
+    val restoredOwnerName: String = ""
+)
+
+data class DiscoveredBackup(
+    val displayName: String,
+    val uri: Uri,
+    val sizeBytes: Long,
+    val modifiedAtMs: Long,
+    val locationLabel: String
 )
 
 /**
@@ -79,10 +91,32 @@ class BackupManager(
                 return entryName
             }
 
+            val accountSnapshot = preferences.exportAccountSnapshot()
+
             val rootJson = JSONObject().apply {
-                put("version", 1)
+                put("version", 2)
                 put("appVersion", BuildConfig.VERSION_NAME)
                 put("createdAt", System.currentTimeMillis())
+                put("account", JSONObject().apply {
+                    put("ownerName", accountSnapshot.ownerName)
+                    put("ownerContact", accountSnapshot.ownerContact)
+                    put("pinHash", accountSnapshot.pinHash)
+                    put("pinSalt", accountSnapshot.pinSalt)
+                    put("pinLength", accountSnapshot.pinLength)
+                    put("recoveryQuestionIndex", accountSnapshot.recoveryQuestionIndex)
+                    put("recoveryHash", accountSnapshot.recoveryHash)
+                    put("recoverySalt", accountSnapshot.recoverySalt)
+                    put("languageCode", accountSnapshot.languageCode)
+                    put("backupGmailAddress", accountSnapshot.backupGmailAddress)
+                    put("githubRepoSlug", accountSnapshot.githubRepoSlug)
+                    put("useBsForBirthdays", accountSnapshot.useBsForBirthdays)
+                    put("biometricEnabled", accountSnapshot.biometricEnabled)
+                    put("autoLockSeconds", accountSnapshot.autoLockSeconds)
+                    put("expiryNotificationsEnabled", accountSnapshot.expiryNotificationsEnabled)
+                    put("birthdayNotificationsEnabled", accountSnapshot.birthdayNotificationsEnabled)
+                    put("autoBackupEnabled", accountSnapshot.autoBackupEnabled)
+                    put("intruderSelfieEnabled", accountSnapshot.intruderSelfieEnabled)
+                })
 
                 put("members", JSONArray().apply {
                     members.forEach { m ->
@@ -257,6 +291,7 @@ class BackupManager(
             }
 
             preferences.setLastBackupInfo(System.currentTimeMillis(), base.sha256Checksum, displayLocation)
+            pruneOldCacheBackups(keepFileName = base.file.name)
             base.copy(displayLocation = displayLocation, savedUri = savedUri)
         }
 
@@ -278,8 +313,20 @@ class BackupManager(
             val resolvedName = resolveDisplayName(uri) ?: fileName
             val location = "Google Drive / Selected Folder: $resolvedName"
             preferences.setLastBackupInfo(System.currentTimeMillis(), base.sha256Checksum, location)
+            pruneOldCacheBackups(keepFileName = base.file.name)
             base.copy(displayLocation = location, savedUri = uri)
         }
+
+    private fun pruneOldCacheBackups(keepFileName: String) {
+        runCatching {
+            val dir = File(context.cacheDir, "backups")
+            if (!dir.exists() || !dir.isDirectory) return
+            dir.listFiles { f -> f.isFile && f.name != keepFileName && f.name.endsWith(".nvault", ignoreCase = true) }
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(1) // keep latest 1 extra fallback copy alongside current keepFileName
+                ?.forEach { it.delete() }
+        }
+    }
 
     private fun resolveDisplayName(uri: Uri): String? = runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -322,6 +369,90 @@ class BackupManager(
         }
     }
 
+    /**
+     * Zero-permission discovery of readable local .nvault backup files so the Login / Setup
+     * screen can automatically detect existing backups on the phone.
+     */
+    suspend fun discoverLocalBackups(): List<DiscoveredBackup> = withContext(Dispatchers.IO) {
+        val found = LinkedHashMap<String, DiscoveredBackup>()
+
+        // 1. Public Downloads/NepaliFamilyDocuments via MediaStore (Android 10+, zero permission)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val projection = arrayOf(
+                    MediaStore.Downloads._ID,
+                    MediaStore.Downloads.DISPLAY_NAME,
+                    MediaStore.Downloads.SIZE,
+                    MediaStore.Downloads.DATE_MODIFIED,
+                    MediaStore.Downloads.RELATIVE_PATH
+                )
+                val selection = "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
+                val selectionArgs = arrayOf("%.nvault")
+                val sortOrder = "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    projection,
+                    selection,
+                    selectionArgs,
+                    sortOrder
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
+                    val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
+                    val modCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED)
+                    val pathCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.RELATIVE_PATH)
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
+                        val name = cursor.getString(nameCol) ?: continue
+                        val size = cursor.getLong(sizeCol)
+                        if (size <= 0L) continue
+                        val modSec = cursor.getLong(modCol)
+                        val relPath = cursor.getString(pathCol).orEmpty().trimEnd('/')
+                        val uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                        // Verify readability before surfacing in auto-restore banner
+                        val readable = runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { it.read() >= 0 } ?: false
+                        }.getOrDefault(false)
+                        if (readable && !found.containsKey(name)) {
+                            found[name] = DiscoveredBackup(
+                                displayName = name,
+                                uri = uri,
+                                sizeBytes = size,
+                                modifiedAtMs = if (modSec > 10_000_000_000L) modSec else modSec * 1000L,
+                                locationLabel = relPath.ifBlank { "Downloads/$BACKUP_FOLDER_NAME" }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. App-external Downloads/NepaliFamilyDocuments & cache backups fallback
+        val fallbackDirs = listOfNotNull(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, BACKUP_FOLDER_NAME) },
+            File(context.cacheDir, "backups")
+        )
+        fallbackDirs.forEach { dir ->
+            if (dir.exists() && dir.isDirectory) {
+                dir.listFiles { f -> f.isFile && f.name.endsWith(".nvault", ignoreCase = true) && f.length() > 0L }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.forEach { file ->
+                        if (!found.containsKey(file.name)) {
+                            found[file.name] = DiscoveredBackup(
+                                displayName = file.name,
+                                uri = Uri.fromFile(file),
+                                sizeBytes = file.length(),
+                                modifiedAtMs = file.lastModified(),
+                                locationLabel = "Phone Backup"
+                            )
+                        }
+                    }
+            }
+        }
+
+        found.values.sortedByDescending { it.modifiedAtMs }
+    }
+
     suspend fun verifyBackupFile(uri: Uri, password: String): Boolean = withContext(Dispatchers.IO) {
         try {
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext false
@@ -345,7 +476,14 @@ class BackupManager(
 
     suspend fun restoreFromEncryptedBytes(bytes: ByteArray, password: String): RestoreResult =
         withContext(Dispatchers.IO) {
-            val plainZip = CryptoVault.decryptWithPassword(bytes, password)
+            require(password.isNotEmpty()) { "Backup password is required." }
+            val plainZip = try {
+                CryptoVault.decryptWithPassword(bytes, password)
+            } catch (e: javax.crypto.AEADBadTagException) {
+                throw SecurityException("Wrong backup password. Please enter the exact password used when creating this backup.", e)
+            } catch (e: java.security.GeneralSecurityException) {
+                throw SecurityException("Wrong backup password or unreadable backup file.", e)
+            }
             val entries = readZipEntries(plainZip)
             val dataBytes = entries["data.json"] ?: error("Corrupt backup: missing data.json")
             val manifestBytes = entries["manifest.json"] ?: error("Corrupt backup: missing manifest.json")
@@ -463,11 +601,42 @@ class BackupManager(
 
             repository.replaceAllFromRestore(members, customCategories, documents, dates)
 
+            var accountRestored = false
+            var restoredOwnerName = ""
+            val accountObj = root.optJSONObject("account")
+            if (accountObj != null) {
+                val snapshot = AccountBackupSnapshot(
+                    ownerName = accountObj.optString("ownerName", ""),
+                    ownerContact = accountObj.optString("ownerContact", ""),
+                    pinHash = accountObj.optString("pinHash", ""),
+                    pinSalt = accountObj.optString("pinSalt", ""),
+                    pinLength = accountObj.optInt("pinLength", 0),
+                    recoveryQuestionIndex = accountObj.optInt("recoveryQuestionIndex", 0),
+                    recoveryHash = accountObj.optString("recoveryHash", ""),
+                    recoverySalt = accountObj.optString("recoverySalt", ""),
+                    languageCode = accountObj.optString("languageCode", "en"),
+                    backupGmailAddress = accountObj.optString("backupGmailAddress", ""),
+                    githubRepoSlug = accountObj.optString("githubRepoSlug", ""),
+                    useBsForBirthdays = accountObj.optBoolean("useBsForBirthdays", true),
+                    biometricEnabled = accountObj.optBoolean("biometricEnabled", false),
+                    autoLockSeconds = accountObj.optInt("autoLockSeconds", 60),
+                    expiryNotificationsEnabled = accountObj.optBoolean("expiryNotificationsEnabled", true),
+                    birthdayNotificationsEnabled = accountObj.optBoolean("birthdayNotificationsEnabled", true),
+                    autoBackupEnabled = accountObj.optBoolean("autoBackupEnabled", true),
+                    intruderSelfieEnabled = accountObj.optBoolean("intruderSelfieEnabled", true)
+                )
+                preferences.restoreAccountSnapshot(snapshot)
+                accountRestored = snapshot.hasPin
+                restoredOwnerName = snapshot.ownerName
+            }
+
             RestoreResult(
                 memberCount = members.size,
                 documentCount = documents.size,
                 filesRestored = filesRestored,
-                backupCreatedAt = createdAt
+                backupCreatedAt = createdAt,
+                accountRestored = accountRestored,
+                restoredOwnerName = restoredOwnerName
             )
         }
 

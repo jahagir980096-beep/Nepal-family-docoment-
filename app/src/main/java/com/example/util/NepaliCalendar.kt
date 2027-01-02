@@ -1,7 +1,5 @@
 package com.example.util
 
-import java.time.LocalDate
-import java.time.temporal.ChronoUnit
 import java.util.Calendar
 import java.util.Locale
 
@@ -53,6 +51,11 @@ object NepaliCalendar {
     val monthsNe = listOf(
         "वैशाख", "जेठ", "असार", "साउन", "भदौ", "असोज",
         "कात्तिक", "मंसिर", "पुस", "माघ", "फागुन", "चैत"
+    )
+
+    private val adMonthNamesShort = arrayOf(
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
     )
 
     // Days in each BS month (Baisakh..Chaitra) from BS 2000 to BS 2090
@@ -150,32 +153,63 @@ object NepaliCalendar {
         2090 to intArrayOf(30, 32, 31, 32, 31, 30, 30, 30, 29, 30, 30, 30),
     )
 
-    // Use Calendar epoch math so it works cleanly on API 24+ without desugaring issues
-    private fun epochDayOfAd(year: Int, month: Int, day: Int): Long {
-        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
-            clear()
-            set(year, month - 1, day, 0, 0, 0)
+    private const val YEAR_COUNT = MAX_BS_YEAR - MIN_BS_YEAR + 1
+
+    // Indexed arrays & cumulative day offsets for O(1)/O(log N) allocation-free BS <-> AD math
+    private val bsMonthDaysArray: Array<IntArray> = Array(YEAR_COUNT) { idx ->
+        bsMonthDays[MIN_BS_YEAR + idx] ?: IntArray(12) { 30 }
+    }
+    private val bsYearStartOffsets = LongArray(YEAR_COUNT + 1)
+    private val bsMonthStartOffsets: Array<IntArray> = Array(YEAR_COUNT) { IntArray(12) }
+
+    init {
+        var acc = 0L
+        for (i in 0 until YEAR_COUNT) {
+            bsYearStartOffsets[i] = acc
+            val row = bsMonthDaysArray[i]
+            val mOff = bsMonthStartOffsets[i]
+            var mAcc = 0
+            for (m in 0 until 12) {
+                mOff[m] = mAcc
+                mAcc += row[m]
+            }
+            acc += mAcc
         }
-        return cal.timeInMillis / 86_400_000L
+        bsYearStartOffsets[YEAR_COUNT] = acc
+    }
+
+    // Howard Hinnant civil-day <-> epoch-day math (zero Calendar/TimeZone allocations, API 24+ safe)
+    private fun epochDayOfAd(year: Int, month: Int, day: Int): Long {
+        val y = year - (if (month <= 2) 1 else 0)
+        val era = (if (y >= 0) y else y - 399) / 400
+        val yoe = y - era * 400
+        val doy = (153 * (month + (if (month > 2) -3 else 9)) + 2) / 5 + day - 1
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return (era * 146097 + doe - 719468).toLong()
     }
 
     private fun adFromEpochDay(epochDay: Long): Triple<Int, Int, Int> {
-        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
-            timeInMillis = epochDay * 86_400_000L
-        }
-        return Triple(
-            cal.get(Calendar.YEAR),
-            cal.get(Calendar.MONTH) + 1,
-            cal.get(Calendar.DAY_OF_MONTH)
-        )
+        val z = epochDay + 719468L
+        val era = (if (z >= 0) z else z - 146096L) / 146097L
+        val doe = z - era * 146097L
+        val yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+        val y = yoe + era * 400L
+        val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+        val mp = (5L * doy + 2L) / 153L
+        val d = (doy - (153L * mp + 2L) / 5L + 1L).toInt()
+        val m = (mp + (if (mp < 10L) 3L else -9L)).toInt()
+        val yr = (y + (if (m <= 2) 1L else 0L)).toInt()
+        return Triple(yr, m, d)
     }
 
     private val anchorAdEpochDay: Long = epochDayOfAd(1943, 4, 14)
 
+    private fun isLeapAdYear(year: Int): Boolean =
+        (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+
     fun daysInBsMonth(year: Int, month: Int): Int {
-        val row = bsMonthDays[year] ?: return 30
-        if (month !in 1..12) return 30
-        return row[month - 1]
+        if (year !in MIN_BS_YEAR..MAX_BS_YEAR || month !in 1..12) return 30
+        return bsMonthDaysArray[year - MIN_BS_YEAR][month - 1]
     }
 
     fun isValidBsDate(year: Int, month: Int, day: Int): Boolean {
@@ -186,9 +220,7 @@ object NepaliCalendar {
 
     fun todayAdIso(): String {
         val cal = Calendar.getInstance()
-        return String.format(
-            Locale.US,
-            "%04d-%02d-%02d",
+        return formatAdIso(
             cal.get(Calendar.YEAR),
             cal.get(Calendar.MONTH) + 1,
             cal.get(Calendar.DAY_OF_MONTH)
@@ -197,40 +229,61 @@ object NepaliCalendar {
 
     fun parseAdIso(iso: String?): Triple<Int, Int, Int>? {
         if (iso.isNullOrBlank()) return null
-        val parts = iso.trim().split("-", "/", ".")
+        val trimmed = iso.trim()
+        // Fast path for standard ASCII YYYY-MM-DD
+        if (trimmed.length == 10 && trimmed[4] == '-' && trimmed[7] == '-') {
+            val y = trimmed.substring(0, 4).toIntOrNull()
+            val m = trimmed.substring(5, 7).toIntOrNull()
+            val d = trimmed.substring(8, 10).toIntOrNull()
+            if (y != null && m != null && d != null &&
+                y in 1900..2200 && m in 1..12 && d in 1..maxDaysInAdMonth(y, m)
+            ) {
+                return Triple(y, m, d)
+            }
+        }
+        val parts = trimmed.split("-", "/", ".")
         if (parts.size != 3) return null
         val y = parts[0].toIntOrNull() ?: return null
         val m = parts[1].toIntOrNull() ?: return null
         val d = parts[2].toIntOrNull() ?: return null
-        if (y !in 1900..2200 || m !in 1..12 || d !in 1..31) return null
-        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
-            isLenient = false
-            clear()
-            set(y, m - 1, d)
-        }
-        return try {
-            cal.time
-            Triple(y, m, d)
-        } catch (_: Exception) {
-            null
-        }
+        if (y !in 1900..2200 || m !in 1..12 || d !in 1..maxDaysInAdMonth(y, m)) return null
+        return Triple(y, m, d)
     }
 
-    fun formatAdIso(year: Int, month: Int, day: Int): String =
-        String.format(Locale.US, "%04d-%02d-%02d", year, month, day)
+    fun formatAdIso(year: Int, month: Int, day: Int): String = buildString(10) {
+        if (year < 1000) append('0')
+        if (year < 100) append('0')
+        if (year < 10) append('0')
+        append(year)
+        append('-')
+        if (month < 10) append('0')
+        append(month)
+        append('-')
+        if (day < 10) append('0')
+        append(day)
+    }
 
     fun adToBs(year: Int, month: Int, day: Int): BsDate? {
-        var diff = epochDayOfAd(year, month, day) - anchorAdEpochDay
-        if (diff < 0) return null
-        for (bsYear in MIN_BS_YEAR..MAX_BS_YEAR) {
-            val row = bsMonthDays[bsYear] ?: break
-            for (mIndex in 0..11) {
-                val mdays = row[mIndex]
-                if (diff < mdays) {
-                    return BsDate(bsYear, mIndex + 1, (diff + 1).toInt())
-                }
-                diff -= mdays
+        if (year !in 1900..2200 || month !in 1..12 || day !in 1..maxDaysInAdMonth(year, month)) return null
+        val diff = epochDayOfAd(year, month, day) - anchorAdEpochDay
+        if (diff < 0L || diff >= bsYearStartOffsets[YEAR_COUNT]) return null
+
+        var low = 0
+        var high = YEAR_COUNT - 1
+        while (low < high) {
+            val mid = (low + high + 1) ushr 1
+            if (bsYearStartOffsets[mid] <= diff) low = mid else high = mid - 1
+        }
+
+        val yearIdx = low
+        var rem = (diff - bsYearStartOffsets[yearIdx]).toInt()
+        val row = bsMonthDaysArray[yearIdx]
+        for (mIndex in 0..11) {
+            val mdays = row[mIndex]
+            if (rem < mdays) {
+                return BsDate(MIN_BS_YEAR + yearIdx, mIndex + 1, rem + 1)
             }
+            rem -= mdays
         }
         return null
     }
@@ -242,16 +295,8 @@ object NepaliCalendar {
 
     fun bsToAdIso(bsDate: BsDate): String? {
         if (!isValidBsDate(bsDate.year, bsDate.month, bsDate.day)) return null
-        var totalDays = 0L
-        for (y in MIN_BS_YEAR until bsDate.year) {
-            val row = bsMonthDays[y] ?: return null
-            totalDays += row.sum()
-        }
-        val currentRow = bsMonthDays[bsDate.year] ?: return null
-        for (mIndex in 0 until (bsDate.month - 1)) {
-            totalDays += currentRow[mIndex]
-        }
-        totalDays += (bsDate.day - 1)
+        val yearIdx = bsDate.year - MIN_BS_YEAR
+        val totalDays = bsYearStartOffsets[yearIdx] + bsMonthStartOffsets[yearIdx][bsDate.month - 1] + (bsDate.day - 1)
         val (adY, adM, adD) = adFromEpochDay(anchorAdEpochDay + totalDays)
         return formatAdIso(adY, adM, adD)
     }
@@ -264,70 +309,83 @@ object NepaliCalendar {
 
     fun daysFromToday(targetAdIso: String?): Long? {
         if (targetAdIso.isNullOrBlank()) return null
-        return daysBetweenAd(todayAdIso(), targetAdIso)
+        val t = parseAdIso(targetAdIso) ?: return null
+        val cal = Calendar.getInstance()
+        val todayEpoch = epochDayOfAd(
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH)
+        )
+        return epochDayOfAd(t.first, t.second, t.third) - todayEpoch
     }
 
     fun calculateAge(dobAdIso: String?): Int? {
         val dob = parseAdIso(dobAdIso) ?: return null
-        val today = parseAdIso(todayAdIso()) ?: return null
-        var age = today.first - dob.first
-        if (today.second < dob.second || (today.second == dob.second && today.third < dob.third)) {
+        val cal = Calendar.getInstance()
+        val curY = cal.get(Calendar.YEAR)
+        val curM = cal.get(Calendar.MONTH) + 1
+        val curD = cal.get(Calendar.DAY_OF_MONTH)
+        var age = curY - dob.first
+        if (curM < dob.second || (curM == dob.second && curD < dob.third)) {
             age--
         }
         return age.coerceAtLeast(0)
     }
 
     fun nextBirthdayInfo(dobAdIso: String?, dobBsIso: String? = null, useBs: Boolean = false): Pair<String, Long>? {
-        val todayIso = todayAdIso()
-        val todayParts = parseAdIso(todayIso) ?: return null
+        val cal = Calendar.getInstance()
+        val todayY = cal.get(Calendar.YEAR)
+        val todayM = cal.get(Calendar.MONTH) + 1
+        val todayD = cal.get(Calendar.DAY_OF_MONTH)
+        val todayEpoch = epochDayOfAd(todayY, todayM, todayD)
 
         if (useBs) {
             val dobBs = BsDate.parseOrNull(dobBsIso) ?: adIsoToBs(dobAdIso)
-            val todayBs = adIsoToBs(todayIso)
+            val todayBs = adToBs(todayY, todayM, todayD)
             if (dobBs != null && todayBs != null) {
                 var candidateYear = todayBs.year
                 var candidateDay = dobBs.day.coerceAtMost(daysInBsMonth(candidateYear, dobBs.month))
                 var candidateBs = BsDate(candidateYear, dobBs.month, candidateDay)
                 var candidateAd = bsToAdIso(candidateBs)
-                var diff = candidateAd?.let { daysBetweenAd(todayIso, it) }
+                var diff = candidateAd?.let { parseAdIso(it) }?.let { (cy, cm, cd) ->
+                    epochDayOfAd(cy, cm, cd) - todayEpoch
+                }
                 if (diff != null && diff < 0) {
                     candidateYear += 1
                     candidateDay = dobBs.day.coerceAtMost(daysInBsMonth(candidateYear, dobBs.month))
                     candidateBs = BsDate(candidateYear, dobBs.month, candidateDay)
                     candidateAd = bsToAdIso(candidateBs)
-                    diff = candidateAd?.let { daysBetweenAd(todayIso, it) }
+                    diff = candidateAd?.let { parseAdIso(it) }?.let { (cy, cm, cd) ->
+                        epochDayOfAd(cy, cm, cd) - todayEpoch
+                    }
                 }
                 if (candidateAd != null && diff != null) return candidateAd to diff
             }
         }
 
         val dob = parseAdIso(dobAdIso) ?: return null
-        var targetYear = todayParts.first
+        var targetYear = todayY
         var targetDay = dob.third.coerceAtMost(maxDaysInAdMonth(targetYear, dob.second))
-        var candidateIso = formatAdIso(targetYear, dob.second, targetDay)
-        var diff = daysBetweenAd(todayIso, candidateIso) ?: return null
+        var diff = epochDayOfAd(targetYear, dob.second, targetDay) - todayEpoch
         if (diff < 0) {
             targetYear += 1
             targetDay = dob.third.coerceAtMost(maxDaysInAdMonth(targetYear, dob.second))
-            candidateIso = formatAdIso(targetYear, dob.second, targetDay)
-            diff = daysBetweenAd(todayIso, candidateIso) ?: return null
+            diff = epochDayOfAd(targetYear, dob.second, targetDay) - todayEpoch
         }
-        return candidateIso to diff
+        return formatAdIso(targetYear, dob.second, targetDay) to diff
     }
 
-    private fun maxDaysInAdMonth(year: Int, month: Int): Int {
-        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
-            clear()
-            set(year, month - 1, 1)
-        }
-        return cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    private fun maxDaysInAdMonth(year: Int, month: Int): Int = when (month) {
+        1, 3, 5, 7, 8, 10, 12 -> 31
+        4, 6, 9, 11 -> 30
+        2 -> if (isLeapAdYear(year)) 29 else 28
+        else -> 30
     }
 
     fun formatAdDisplay(adIso: String?, isNepali: Boolean): String {
         val (y, m, d) = parseAdIso(adIso) ?: return adIso.orEmpty()
-        val monthNamesEn = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-        val str = "${monthNamesEn[m - 1]} $d, $y AD"
-        return if (isNepali) toNepaliDigits("${monthNamesEn[m - 1]} $d, $y AD") else str
+        val str = "${adMonthNamesShort[m - 1]} $d, $y AD"
+        return if (isNepali) toNepaliDigits(str) else str
     }
 
     fun formatDualDate(adIso: String?, bsIso: String? = null, isNepali: Boolean): String {
@@ -344,13 +402,10 @@ object NepaliCalendar {
     }
 
     fun firstDayWeekdayOfBsMonth(year: Int, month: Int): Int {
-        val adIso = bsToAdIso(BsDate(year, month, 1)) ?: return 0
-        val (y, m, d) = parseAdIso(adIso) ?: return 0
-        val cal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
-            clear()
-            set(y, m - 1, d)
-        }
-        return cal.get(Calendar.DAY_OF_WEEK) - 1 // 0 = Sunday .. 6 = Saturday
+        if (!isValidBsDate(year, month, 1)) return 0
+        val yearIdx = year - MIN_BS_YEAR
+        val epochDay = anchorAdEpochDay + bsYearStartOffsets[yearIdx] + bsMonthStartOffsets[yearIdx][month - 1]
+        return (((epochDay + 4L) % 7L + 7L) % 7L).toInt() // 0 = Sunday .. 6 = Saturday
     }
 
     fun toNepaliDigits(input: String): String {

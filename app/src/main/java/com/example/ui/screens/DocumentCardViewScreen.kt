@@ -96,6 +96,8 @@ import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.StatusExpired
+import com.example.ui.theme.idValueFamilyForContent
+import com.example.ui.theme.isAsciiIdCode
 import com.example.ui.theme.numberFamilyForContent
 import com.example.ui.theme.textFamilyForContent
 import com.example.util.LocalAppStrings
@@ -140,6 +142,29 @@ fun DocumentCardViewScreen(
 
     var showShareDialog by remember { mutableStateOf(false) }
     var zoomedImage by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val parsedOcrMeta = remember(doc.ocrText, item.categoryKey) {
+        if (doc.ocrText.isNotBlank()) {
+            com.example.scanner.OfflineOcrEngine.parseSmartFields(doc.ocrText, categoryKey = item.categoryKey)
+        } else {
+            com.example.scanner.ExtractedFields("")
+        }
+    }
+    val primaryIdNumber = remember(doc.documentNumber, parsedOcrMeta.documentNumber) {
+        doc.documentNumber.ifBlank { parsedOcrMeta.documentNumber.orEmpty() }.trim()
+    }
+    val barcodeCode = remember(primaryIdNumber) {
+        QrCodeGenerator.normalizeBarcodeContent(primaryIdNumber)
+    }
+    val barcodeBitmap by produceState<Bitmap?>(initialValue = null, key1 = barcodeCode, key2 = isBank) {
+        value = if (isBank || barcodeCode.length < 2) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                QrCodeGenerator.generateBarcodeBitmap(barcodeCode, widthPx = 760, heightPx = 136)
+            }
+        }
+    }
 
     val qrPayload = remember(doc, item.memberName, item.categoryNameEn, item.categoryKey, sideSpec.hasExpiryDate, isBank, s.isNepali) {
         if (isBank) {
@@ -449,6 +474,8 @@ fun DocumentCardViewScreen(
                     imagePath = doc.frontImagePath,
                     item = item,
                     isBackSide = false,
+                    barcodeBitmap = null,
+                    barcodeCode = barcodeCode,
                     onClickEdit = { onEdit(doc.id) },
                     onZoomImage = { path -> zoomedImage = frontLabel to path }
                 )
@@ -461,42 +488,11 @@ fun DocumentCardViewScreen(
                         imagePath = doc.backImagePath,
                         item = item,
                         isBackSide = true,
+                        barcodeBitmap = barcodeBitmap,
+                        barcodeCode = barcodeCode,
                         onClickEdit = { onEdit(doc.id) },
                         onZoomImage = { path -> zoomedImage = backLabel to path }
                     )
-                }
-            }
-
-            // Large Scannable Offline QR Code
-            qrBitmap?.let { qr ->
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = PureWhite,
-                    shadowElevation = 6.dp,
-                    border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.14f))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Image(
-                            bitmap = qr.asImageBitmap(),
-                            contentDescription = "Document QR Code",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.size(204.dp)
-                        )
-                        Text(
-                            text = if (isBank) {
-                                if (s.isNepali) "बैंक विवरण QR कोड" else "Bank Details QR Code"
-                            } else {
-                                if (s.isNepali) "अफलाइन QR कोड" else "Offline Verification QR"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
                 }
             }
 
@@ -534,10 +530,6 @@ fun DocumentCardViewScreen(
             }
 
             // Clean Single-Line Metadata Table Card
-            val parsedOcrMeta = remember(doc.ocrText) {
-                if (doc.ocrText.isNotBlank()) com.example.scanner.OfflineOcrEngine.parseSmartFields(doc.ocrText)
-                else com.example.scanner.ExtractedFields("")
-            }
             val displayHolder = remember(item.memberName, parsedOcrMeta.detectedName, parsedOcrMeta.detectedNameNe, s.noHolderAssigned) {
                 item.memberName?.takeIf { it.isNotBlank() }
                     ?: listOfNotNull(parsedOcrMeta.detectedName, parsedOcrMeta.detectedNameNe)
@@ -556,7 +548,7 @@ fun DocumentCardViewScreen(
                         (doc.issueDateBsIso ?: doc.issueDateAdIso)?.takeIf { it.isNotBlank() }?.let { "Iss: $it" },
                         if (sideSpec.hasExpiryDate) (doc.expiryDateBsIso ?: doc.expiryDateAdIso)?.takeIf { it.isNotBlank() }?.let { "Exp: $it" } else null,
                         doc.issuingAuthority.takeIf { it.isNotBlank() },
-                        doc.notes.takeIf { it.isNotBlank() && !it.equals("Name: XX", ignoreCase = true) }
+                        doc.notes.takeIf { it.isNotBlank() && !it.equals("Name: XX", ignoreCase = true) && !it.startsWith("DOB:") }
                     ).joinToString(" • ")
                 }
             }
@@ -574,9 +566,38 @@ fun DocumentCardViewScreen(
                         if (sw.isNotBlank()) add("SWIFT" to sw)
                         if (bankMeta.userNote.isNotBlank()) add(s.additionalNotes to bankMeta.userNote)
                     } else {
+                        val isVoterCat = item.categoryKey.equals("voter_id", ignoreCase = true)
+                        val isCitCat = item.categoryKey.equals("citizenship", ignoreCase = true)
+                        val isPassportCat = item.categoryKey.equals("passport", ignoreCase = true)
                         add(s.docName to doc.name)
                         add(s.docHolder to displayHolder)
-                        if (doc.documentNumber.isNotBlank()) add(s.docNumber to doc.documentNumber)
+                        val primaryNumber = doc.documentNumber.ifBlank { parsedOcrMeta.documentNumber.orEmpty() }
+                        if (primaryNumber.isNotBlank()) {
+                            val idLabel = when {
+                                isPassportCat -> if (s.isNepali) "राहदानी नं." else "Passport No."
+                                isVoterCat -> if (s.isNepali) "मतदाता नं." else "Voter ID No."
+                                isCitCat -> if (s.isNepali) "नागरिकता नं." else "Citizenship No."
+                                else -> s.docNumber
+                            }
+                            add(idLabel to primaryNumber)
+                        }
+                        if ((isVoterCat || isPassportCat) &&
+                            !parsedOcrMeta.detectedCitizenshipNumber.isNullOrBlank() &&
+                            parsedOcrMeta.detectedCitizenshipNumber != primaryNumber
+                        ) {
+                            val citLabel = if (isPassportCat) {
+                                if (s.isNepali) "नागरिकता / व्यक्तिगत नं." else "Citizenship / Personal No."
+                            } else {
+                                if (s.isNepali) "नागरिकता नं." else "Citizenship No."
+                            }
+                            add(citLabel to parsedOcrMeta.detectedCitizenshipNumber)
+                        }
+                        if (isPassportCat && !parsedOcrMeta.detectedNationality.isNullOrBlank()) {
+                            add((if (s.isNepali) "राष्ट्रियता" else "Nationality") to parsedOcrMeta.detectedNationality)
+                        }
+                        if (isCitCat && !parsedOcrMeta.detectedCitizenshipType.isNullOrBlank()) {
+                            add((if (s.isNepali) "नागरिकताको किसिम" else "Citizenship Type") to parsedOcrMeta.detectedCitizenshipType)
+                        }
                         val dobRowText = when {
                             !parsedOcrMeta.detectedDobBs.isNullOrBlank() || !parsedOcrMeta.detectedDobAd.isNullOrBlank() ->
                                 NepaliCalendar.formatDualDate(parsedOcrMeta.detectedDobAd, parsedOcrMeta.detectedDobBs, s.isNepali)
@@ -586,17 +607,80 @@ fun DocumentCardViewScreen(
                         if (dobRowText.isNotBlank()) {
                             add(s.dateOfBirth to dobRowText)
                         }
-                        if (!doc.issueDateAdIso.isNullOrBlank() || !doc.issueDateBsIso.isNullOrBlank()) {
-                            add(s.issueDate to NepaliCalendar.formatDualDate(doc.issueDateAdIso, doc.issueDateBsIso, s.isNepali))
+                        if (!parsedOcrMeta.detectedGender.isNullOrBlank()) {
+                            add((if (s.isNepali) "लिङ्ग" else "Gender") to parsedOcrMeta.detectedGender)
                         }
-                        if (sideSpec.hasExpiryDate && (!doc.expiryDateAdIso.isNullOrBlank() || !doc.expiryDateBsIso.isNullOrBlank())) {
-                            add(s.expiryDate to NepaliCalendar.formatDualDate(doc.expiryDateAdIso, doc.expiryDateBsIso, s.isNepali))
+                        if (!parsedOcrMeta.detectedFatherName.isNullOrBlank()) {
+                            add((if (s.isNepali) "बाबुको नाम" else "Father's Name") to parsedOcrMeta.detectedFatherName)
                         }
-                        if (doc.issuingAuthority.isNotBlank()) add(s.issuingAuthority to doc.issuingAuthority)
+                        if (!parsedOcrMeta.detectedMotherName.isNullOrBlank()) {
+                            add((if (s.isNepali) "आमाको नाम" else "Mother's Name") to parsedOcrMeta.detectedMotherName)
+                        }
+                        if (!parsedOcrMeta.detectedSpouseName.isNullOrBlank()) {
+                            add((if (s.isNepali) "पति/पत्नीको नाम" else "Spouse's Name") to parsedOcrMeta.detectedSpouseName)
+                        }
+                        if (!parsedOcrMeta.detectedBirthPlace.isNullOrBlank() &&
+                            !parsedOcrMeta.detectedBirthPlace.equals(parsedOcrMeta.detectedAddress, ignoreCase = true)
+                        ) {
+                            add((if (s.isNepali) "जन्मस्थान" else "Birth Place") to parsedOcrMeta.detectedBirthPlace)
+                        }
                         if (!parsedOcrMeta.detectedAddress.isNullOrBlank()) {
                             add(s.address to parsedOcrMeta.detectedAddress)
                         }
-                        if (doc.notes.isNotBlank() && !doc.notes.equals("Name: XX", ignoreCase = true)) {
+                        if (isPassportCat && !parsedOcrMeta.detectedEmergencyContact.isNullOrBlank()) {
+                            add((if (s.isNepali) "आपतकालीन सम्पर्क" else "Emergency Contact") to parsedOcrMeta.detectedEmergencyContact)
+                        }
+                        if (!parsedOcrMeta.detectedPollingCenter.isNullOrBlank()) {
+                            add((if (s.isNepali) "मतदान केन्द्र" else "Polling Center") to parsedOcrMeta.detectedPollingCenter)
+                        }
+                        val resolvedIssueText = when {
+                            !doc.issueDateAdIso.isNullOrBlank() || !doc.issueDateBsIso.isNullOrBlank() ->
+                                NepaliCalendar.formatDualDate(doc.issueDateAdIso, doc.issueDateBsIso, s.isNepali)
+                            !parsedOcrMeta.detectedIssueDate.isNullOrBlank() -> {
+                                val iso = com.example.scanner.OfflineOcrEngine.normalizeDateIso(parsedOcrMeta.detectedIssueDate)
+                                val yr = iso?.substringBefore("-")?.toIntOrNull() ?: 0
+                                when {
+                                    iso != null && yr >= 2050 && !isPassportCat ->
+                                        NepaliCalendar.formatDualDate(null, iso, s.isNepali)
+                                    iso != null ->
+                                        NepaliCalendar.formatDualDate(iso, null, s.isNepali)
+                                    else -> parsedOcrMeta.detectedIssueDate
+                                }
+                            }
+                            else -> ""
+                        }
+                        if (resolvedIssueText.isNotBlank()) {
+                            add(s.issueDate to resolvedIssueText)
+                        }
+                        if (sideSpec.hasExpiryDate) {
+                            val resolvedExpiryText = when {
+                                !doc.expiryDateAdIso.isNullOrBlank() || !doc.expiryDateBsIso.isNullOrBlank() ->
+                                    NepaliCalendar.formatDualDate(doc.expiryDateAdIso, doc.expiryDateBsIso, s.isNepali)
+                                !parsedOcrMeta.detectedExpiryDate.isNullOrBlank() -> {
+                                    val iso = com.example.scanner.OfflineOcrEngine.normalizeDateIso(parsedOcrMeta.detectedExpiryDate)
+                                    val yr = iso?.substringBefore("-")?.toIntOrNull() ?: 0
+                                    when {
+                                        iso != null && yr >= 2050 && !isPassportCat ->
+                                            NepaliCalendar.formatDualDate(null, iso, s.isNepali)
+                                        iso != null ->
+                                            NepaliCalendar.formatDualDate(iso, null, s.isNepali)
+                                        else -> parsedOcrMeta.detectedExpiryDate
+                                    }
+                                }
+                                else -> ""
+                            }
+                            if (resolvedExpiryText.isNotBlank()) {
+                                add(s.expiryDate to resolvedExpiryText)
+                            }
+                        }
+                        val resolvedAuth = doc.issuingAuthority.ifBlank { parsedOcrMeta.detectedAuthority.orEmpty() }
+                        if (resolvedAuth.isNotBlank()) add(s.issuingAuthority to resolvedAuth)
+                        if (doc.notes.isNotBlank() &&
+                            !doc.notes.equals("Name: XX", ignoreCase = true) &&
+                            !doc.notes.equals("Name: XXX", ignoreCase = true) &&
+                            !doc.notes.startsWith("DOB:") &&
+                            (parsedOcrMeta.detectedPollingCenter.isNullOrBlank() || !doc.notes.contains(parsedOcrMeta.detectedPollingCenter))
+                        ) {
                             add(s.additionalNotes to doc.notes)
                         }
                     }
@@ -650,16 +734,43 @@ fun DocumentCardViewScreen(
 
                     if (!isBank && doc.ocrText.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
+                        val isCitizenship = item.categoryKey.equals("citizenship", ignoreCase = true)
+                        val isVoterId = item.categoryKey.equals("voter_id", ignoreCase = true)
+                        val isPassport = item.categoryKey.equals("passport", ignoreCase = true)
                         val sections = remember(doc.ocrText) {
                             com.example.scanner.OfflineOcrEngine.parseSideOcrSections(doc.ocrText)
                         }
+                        val fallbackCtx = remember(doc, item.memberName, parsedOcrMeta) {
+                            com.example.scanner.CitizenshipFallbackContext(
+                                docNumber = doc.documentNumber.ifBlank { parsedOcrMeta.documentNumber.orEmpty() },
+                                citizenshipNumber = parsedOcrMeta.detectedCitizenshipNumber.orEmpty(),
+                                holderNameEn = parsedOcrMeta.detectedName
+                                    ?: item.memberName?.takeIf { it.isNotBlank() && it.none { c -> c in '\u0900'..'\u097F' } }.orEmpty(),
+                                holderNameNe = parsedOcrMeta.detectedNameNe
+                                    ?: item.memberName?.takeIf { it.any { c -> c in '\u0900'..'\u097F' } }.orEmpty(),
+                                dobBsIso = parsedOcrMeta.detectedDobBs.orEmpty(),
+                                dobAdIso = parsedOcrMeta.detectedDobAd.orEmpty(),
+                                issueDateBsIso = doc.issueDateBsIso ?: parsedOcrMeta.detectedIssueDate.orEmpty(),
+                                issueDateAdIso = doc.issueDateAdIso.orEmpty(),
+                                expiryDateAdIso = doc.expiryDateAdIso.orEmpty(),
+                                authority = doc.issuingAuthority.ifBlank { parsedOcrMeta.detectedAuthority.orEmpty() },
+                                address = parsedOcrMeta.detectedAddress.orEmpty(),
+                                birthPlace = parsedOcrMeta.detectedBirthPlace.orEmpty(),
+                                gender = parsedOcrMeta.detectedGender.orEmpty(),
+                                fatherName = parsedOcrMeta.detectedFatherName.orEmpty(),
+                                motherName = parsedOcrMeta.detectedMotherName.orEmpty(),
+                                spouseName = parsedOcrMeta.detectedSpouseName.orEmpty(),
+                                pollingCenter = parsedOcrMeta.detectedPollingCenter.orEmpty()
+                            )
+                        }
                         if (sections.hasLabeledSections) {
                             if (sections.frontText.isNotBlank()) {
-                                val displayFront = remember(sections.frontText, item.categoryKey) {
+                                val displayFront = remember(sections.frontText, item.categoryKey, fallbackCtx) {
                                     com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
                                         sections.frontText,
                                         item.categoryKey,
-                                        isBackSide = false
+                                        isBackSide = false,
+                                        fallback = fallbackCtx
                                     )
                                 }
                                 Row(
@@ -684,16 +795,20 @@ fun DocumentCardViewScreen(
                                 }
                                 CompactDocumentTextCard(
                                     text = displayFront,
-                                    accentColor = CrimsonPrimary,
-                                    bgTint = CrimsonSoft.copy(alpha = 0.28f)
+                                    accentColor = if (isPassport) Color(0xFF7A1C1C) else CrimsonPrimary,
+                                    bgTint = if (isPassport) Color(0xFF7A1C1C).copy(alpha = 0.06f) else CrimsonSoft.copy(alpha = 0.28f),
+                                    showThumbprintBox = isCitizenship || displayFront.contains("नेपाली नागरिकताको प्रमाणपत्र"),
+                                    showVoterFooter = isVoterId || displayFront.contains("मतदाता परिचयपत्र"),
+                                    showPassportFooter = isPassport || displayFront.contains("NEPAL PASSPORT")
                                 )
                             }
                             if (sections.backText.isNotBlank()) {
-                                val displayBack = remember(sections.backText, item.categoryKey) {
+                                val displayBack = remember(sections.backText, item.categoryKey, fallbackCtx) {
                                     com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
                                         sections.backText,
                                         item.categoryKey,
-                                        isBackSide = true
+                                        isBackSide = true,
+                                        fallback = fallbackCtx
                                     )
                                 }
                                 Spacer(Modifier.height(10.dp))
@@ -720,15 +835,19 @@ fun DocumentCardViewScreen(
                                 CompactDocumentTextCard(
                                     text = displayBack,
                                     accentColor = Color(0xFF1E3A8A),
-                                    bgTint = Color(0xFF1E3A8A).copy(alpha = 0.05f)
+                                    bgTint = Color(0xFF1E3A8A).copy(alpha = 0.05f),
+                                    showThumbprintBox = false,
+                                    showVoterFooter = false,
+                                    showPassportFooter = false
                                 )
                             }
                         } else {
-                            val displaySingle = remember(doc.ocrText, item.categoryKey) {
+                            val displaySingle = remember(doc.ocrText, item.categoryKey, fallbackCtx) {
                                 com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
                                     doc.ocrText,
                                     item.categoryKey,
-                                    isBackSide = false
+                                    isBackSide = false,
+                                    fallback = fallbackCtx
                                 )
                             }
                             Row(
@@ -748,10 +867,129 @@ fun DocumentCardViewScreen(
                             }
                             CompactDocumentTextCard(
                                 text = displaySingle,
-                                accentColor = CrimsonPrimary,
-                                bgTint = CrimsonSoft.copy(alpha = 0.25f)
+                                accentColor = if (isPassport) Color(0xFF7A1C1C) else CrimsonPrimary,
+                                bgTint = if (isPassport) Color(0xFF7A1C1C).copy(alpha = 0.06f) else CrimsonSoft.copy(alpha = 0.25f),
+                                showThumbprintBox = isCitizenship || displaySingle.contains("नेपाली नागरिकताको प्रमाणपत्र"),
+                                showVoterFooter = isVoterId || displaySingle.contains("मतदाता परिचयपत्र"),
+                                showPassportFooter = isPassport || displaySingle.contains("NEPAL PASSPORT")
                             )
                         }
+                    }
+                }
+            }
+
+            // Scannable 1D Zebra Barcode (Code-128) + Monospace ID Strip directly above QR
+            val barcodeBmp = if (!isBank) barcodeBitmap else null
+            if (barcodeBmp != null) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = PureWhite,
+                    shadowElevation = 4.dp,
+                    border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.14f)),
+                    onClick = {
+                        ShareHelper.copyToClipboard(context, doc.name, primaryIdNumber.ifBlank { barcodeCode })
+                        onShowToast(s.copiedToast)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("id_zebra_barcode_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (s.isNepali) "ID जेब्रा बारकोड • CODE-128" else "ID ZEBRA BARCODE • CODE-128",
+                                fontFamily = if (s.isNepali) textFamilyForContent("जेब्रा") else JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                letterSpacing = if (s.isNepali) 0.sp else 0.8.sp,
+                                color = CrimsonPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Icon(
+                                Icons.Outlined.ContentCopy,
+                                contentDescription = s.copyDocNumber,
+                                tint = CrimsonPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(PureWhite)
+                                .border(0.8.dp, Color(0xFFE5E7EB), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                bitmap = barcodeBmp.asImageBitmap(),
+                                contentDescription = "ID Zebra Barcode",
+                                contentScale = ContentScale.FillWidth,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(58.dp)
+                            )
+                        }
+                        Text(
+                            text = barcodeCode,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 14.sp,
+                            letterSpacing = 2.2.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (primaryIdNumber.isNotBlank() && primaryIdNumber != barcodeCode) {
+                            Text(
+                                text = primaryIdNumber,
+                                fontFamily = numberFamilyForContent(primaryIdNumber),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Large Scannable Offline QR Code (placed cleanly at the very bottom)
+            qrBitmap?.let { qr ->
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = PureWhite,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.14f)),
+                    modifier = Modifier.testTag("bottom_document_qr_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Image(
+                            bitmap = qr.asImageBitmap(),
+                            contentDescription = "Document QR Code",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(204.dp)
+                        )
+                        Text(
+                            text = if (isBank) {
+                                if (s.isNepali) "बैंक विवरण QR कोड" else "Bank Details QR Code"
+                            } else {
+                                if (s.isNepali) "अफलाइन QR कोड" else "Offline Verification QR"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
             }
@@ -796,6 +1034,8 @@ private fun DocumentSideCard(
     imagePath: String?,
     item: DocumentWithStatus,
     isBackSide: Boolean,
+    barcodeBitmap: Bitmap?,
+    barcodeCode: String,
     onClickEdit: () -> Unit,
     onZoomImage: (String) -> Unit
 ) {
@@ -828,7 +1068,7 @@ private fun DocumentSideCard(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
-            if (!hasImage) {
+            if (imageFile == null) {
                 Text(
                     text = if (s.isNepali) "फोटो थप्न सम्पादन गर्नुहोस्" else "Tap to add photo",
                     style = MaterialTheme.typography.labelSmall,
@@ -839,7 +1079,7 @@ private fun DocumentSideCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.clickable { onZoomImage(imageFile!!.absolutePath) }
+                    modifier = Modifier.clickable { onZoomImage(imageFile.absolutePath) }
                 ) {
                     Icon(Icons.Outlined.ZoomIn, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(15.dp))
                     Text(
@@ -852,8 +1092,8 @@ private fun DocumentSideCard(
             }
         }
 
-        if (hasImage) {
-            val docImageReq = remember(imageFile!!.path) {
+        if (imageFile != null) {
+            val docImageReq = remember(imageFile.path) {
                 ImageRequest.Builder(context)
                     .data(imageFile)
                     .size(1600)
@@ -956,6 +1196,7 @@ private fun DocumentSideCard(
                         Text(
                             text = doc.documentNumber.ifBlank { "—" },
                             fontFamily = numberFamilyForContent(doc.documentNumber),
+                            letterSpacing = if (isAsciiIdCode(doc.documentNumber)) 1.sp else 0.sp,
                             style = MaterialTheme.typography.titleMedium,
                             color = CrimsonPrimary,
                             fontWeight = FontWeight.SemiBold,
@@ -1015,14 +1256,45 @@ private fun DocumentSideCard(
                         )
                     }
 
-                    // Simulated back card security stripe
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(22.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF1E3A8A).copy(alpha = 0.14f))
-                    )
+                    if (barcodeBitmap != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(PureWhite)
+                                .border(0.8.dp, Color(0xFF1E3A8A).copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Image(
+                                bitmap = barcodeBitmap.asImageBitmap(),
+                                contentDescription = "Back Card Zebra Barcode",
+                                contentScale = ContentScale.FillWidth,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(28.dp)
+                            )
+                            Text(
+                                text = barcodeCode,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 9.sp,
+                                letterSpacing = 1.6.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF1E293B),
+                                maxLines = 1
+                            )
+                        }
+                    } else {
+                        // Simulated back card security stripe
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(22.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF1E3A8A).copy(alpha = 0.14f))
+                        )
+                    }
 
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
@@ -1143,6 +1415,7 @@ private fun FullScreenDocumentZoomDialog(
 
 @Composable
 private fun InfoRow(label: String, value: String) {
+    val isCode = remember(value) { isAsciiIdCode(value) }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1157,6 +1430,8 @@ private fun InfoRow(label: String, value: String) {
         Spacer(Modifier.width(12.dp))
         Text(
             text = value,
+            fontFamily = idValueFamilyForContent(value),
+            letterSpacing = if (isCode) 0.5.sp else 0.sp,
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -1174,7 +1449,10 @@ private fun InfoRow(label: String, value: String) {
 private fun CompactDocumentTextCard(
     text: String,
     accentColor: Color,
-    bgTint: Color
+    bgTint: Color,
+    showThumbprintBox: Boolean = false,
+    showVoterFooter: Boolean = false,
+    showPassportFooter: Boolean = false
 ) {
     val lines = remember(text) { text.lines().map { it.trim() }.filter { it.isNotBlank() } }
     val fontFamily = remember(text) { textFamilyForContent(text) }
@@ -1183,7 +1461,7 @@ private fun CompactDocumentTextCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = bgTint,
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.22f))
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.24f))
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1193,7 +1471,13 @@ private fun CompactDocumentTextCard(
                 val isOfficialHeader = (idx <= 1 && !line.contains(":")) && (
                     line.contains("नेपाल सरकार") ||
                         line.contains("नेपाली नागरिकताको प्रमाणपत्र") ||
-                        line.contains("Citizenship Certificate", ignoreCase = true)
+                        line.contains("Citizenship Certificate", ignoreCase = true) ||
+                        line.contains("निर्वाचन आयोग") ||
+                        line.contains("मतदाता परिचयपत्र") ||
+                        line.contains("Voter ID Card", ignoreCase = true) ||
+                        line.contains("GOVERNMENT OF NEPAL", ignoreCase = true) ||
+                        line.contains("NEPAL PASSPORT", ignoreCase = true) ||
+                        line.contains("Nepal Passport", ignoreCase = true)
                     )
 
                 if (isOfficialHeader) {
@@ -1240,11 +1524,13 @@ private fun CompactDocumentTextCard(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1
                                 )
+                                val vIsCode = isAsciiIdCode(v)
                                 Text(
                                     text = v,
-                                    fontFamily = fontFamily,
+                                    fontFamily = idValueFamilyForContent(v),
                                     fontSize = 11.5.sp,
                                     lineHeight = 15.sp,
+                                    letterSpacing = if (vIsCode) 0.45.sp else 0.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
@@ -1256,6 +1542,7 @@ private fun CompactDocumentTextCard(
                 } else if (line.contains(":")) {
                     val k = line.substringBefore(":").trim()
                     val v = line.substringAfter(":").trim()
+                    val vIsCode = isAsciiIdCode(v)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1270,9 +1557,10 @@ private fun CompactDocumentTextCard(
                         )
                         Text(
                             text = v,
-                            fontFamily = fontFamily,
+                            fontFamily = idValueFamilyForContent(v),
                             fontSize = 11.5.sp,
                             lineHeight = 15.sp,
+                            letterSpacing = if (vIsCode) 0.45.sp else 0.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f)
@@ -1286,6 +1574,160 @@ private fun CompactDocumentTextCard(
                         lineHeight = 16.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            // Authentic Nepali Citizenship Certificate Thumb Print (बायाँ / दायाँ) + Signature frame
+            if (showThumbprintBox) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                    color = accentColor.copy(alpha = 0.16f),
+                    thickness = 0.8.dp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "नागरिकता प्राप्त गर्नेको",
+                            fontFamily = fontFamily,
+                            fontSize = 9.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "दस्तखत: __________________",
+                            fontFamily = fontFamily,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf("बायाँ", "दायाँ").forEach { thumbLabel ->
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = PureWhite.copy(alpha = 0.72f),
+                                border = BorderStroke(0.9.dp, accentColor.copy(alpha = 0.35f)),
+                                modifier = Modifier.width(48.dp).height(44.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(vertical = 3.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = thumbLabel,
+                                        fontFamily = fontFamily,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accentColor
+                                    )
+                                    Text(
+                                        text = "औंठा छाप",
+                                        fontFamily = fontFamily,
+                                        fontSize = 7.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (showVoterFooter) {
+                // Authentic Nepal Voter ID Card signature & Election Commission seal strip
+                HorizontalDivider(
+                    modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                    color = accentColor.copy(alpha = 0.16f),
+                    thickness = 0.8.dp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "मतदाताको दस्तखत",
+                            fontFamily = fontFamily,
+                            fontSize = 9.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "__________________",
+                            fontFamily = fontFamily,
+                            fontSize = 9.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = PureWhite.copy(alpha = 0.72f),
+                        border = BorderStroke(0.9.dp, accentColor.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = "निर्वाचन आयोग, नेपाल",
+                            fontFamily = fontFamily,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            } else if (showPassportFooter) {
+                // Authentic Nepal e-Passport holder signature & ICAO badge strip
+                HorizontalDivider(
+                    modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                    color = accentColor.copy(alpha = 0.16f),
+                    thickness = 0.8.dp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "HOLDER'S SIGNATURE",
+                            fontFamily = fontFamily,
+                            fontSize = 8.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "__________________",
+                            fontFamily = fontFamily,
+                            fontSize = 9.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = PureWhite.copy(alpha = 0.78f),
+                        border = BorderStroke(0.9.dp, accentColor.copy(alpha = 0.40f))
+                    ) {
+                        Text(
+                            text = "e-PASSPORT • NPL",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 9.sp,
+                            letterSpacing = 0.9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
                 }
             }
         }

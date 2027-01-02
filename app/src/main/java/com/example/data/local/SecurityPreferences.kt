@@ -2,9 +2,11 @@ package com.example.data.local
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -12,17 +14,22 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.security.CryptoVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
-private val Context.vaultDataStore: DataStore<Preferences> by preferencesDataStore(name = "nepali_vault_prefs")
+private val Context.vaultDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "nepali_vault_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 data class VaultSettingsState(
     val languageCode: String = "en",
     val isPinConfigured: Boolean = false,
     val pinLength: Int = 0,
-    val biometricEnabled: Boolean = false,
+    val biometricEnabled: Boolean = true,
     val autoLockSeconds: Int = 60,
     val expiryNotificationsEnabled: Boolean = true,
     val birthdayNotificationsEnabled: Boolean = true,
@@ -35,7 +42,8 @@ data class VaultSettingsState(
     val githubRepoSlug: String = "",
     val useBsForBirthdays: Boolean = true,
     val ownerName: String = "",
-    val ownerContact: String = ""
+    val ownerContact: String = "",
+    val intruderSelfieEnabled: Boolean = true
 )
 
 class SecurityPreferences(private val context: Context) {
@@ -62,14 +70,28 @@ class SecurityPreferences(private val context: Context) {
         val SENT_NOTIF_LOG = stringPreferencesKey("sent_notif_log")
         val OWNER_NAME = stringPreferencesKey("owner_name")
         val OWNER_CONTACT = stringPreferencesKey("owner_contact")
+        val INTRUDER_SELFIE_ENABLED = booleanPreferencesKey("intruder_selfie_enabled")
     }
 
-    val settingsFlow: Flow<VaultSettingsState> = context.vaultDataStore.data.map { prefs ->
+    private val safePrefsFlow: Flow<Preferences> = context.vaultDataStore.data
+        .catch { e ->
+            if (e is IOException) emit(emptyPreferences()) else throw e
+        }
+
+    private suspend fun readPrefsSafely(): Preferences {
+        return try {
+            safePrefsFlow.first()
+        } catch (_: Throwable) {
+            emptyPreferences()
+        }
+    }
+
+    val settingsFlow: Flow<VaultSettingsState> = safePrefsFlow.map { prefs ->
         VaultSettingsState(
             languageCode = prefs[Keys.LANGUAGE] ?: "en",
             isPinConfigured = !prefs[Keys.PIN_HASH].isNullOrBlank() && !prefs[Keys.PIN_SALT].isNullOrBlank(),
             pinLength = prefs[Keys.PIN_LENGTH] ?: 0,
-            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
+            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: true,
             autoLockSeconds = prefs[Keys.AUTO_LOCK_SECONDS] ?: 60,
             expiryNotificationsEnabled = prefs[Keys.EXPIRY_NOTIF_ENABLED] ?: true,
             birthdayNotificationsEnabled = prefs[Keys.BIRTHDAY_NOTIF_ENABLED] ?: true,
@@ -82,7 +104,8 @@ class SecurityPreferences(private val context: Context) {
             githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG] ?: "",
             useBsForBirthdays = prefs[Keys.USE_BS_FOR_BIRTHDAYS] ?: true,
             ownerName = prefs[Keys.OWNER_NAME] ?: "",
-            ownerContact = prefs[Keys.OWNER_CONTACT] ?: ""
+            ownerContact = prefs[Keys.OWNER_CONTACT] ?: "",
+            intruderSelfieEnabled = prefs[Keys.INTRUDER_SELFIE_ENABLED] ?: true
         )
     }
 
@@ -95,7 +118,8 @@ class SecurityPreferences(private val context: Context) {
         ownerContact: String,
         pin: String,
         recoveryQuestionIndex: Int,
-        recoveryAnswer: String
+        recoveryAnswer: String,
+        biometricEnabled: Boolean? = null
     ) {
         val (pinSalt, pinHash, recSalt, recHash) = withContext(Dispatchers.Default) {
             val ps = CryptoVault.generateSalt()
@@ -114,6 +138,9 @@ class SecurityPreferences(private val context: Context) {
             prefs[Keys.RECOVERY_Q_INDEX] = recoveryQuestionIndex
             prefs[Keys.RECOVERY_SALT] = recSalt
             prefs[Keys.RECOVERY_HASH] = recHash
+            if (biometricEnabled != null) {
+                prefs[Keys.BIOMETRIC_ENABLED] = biometricEnabled
+            }
         }
     }
 
@@ -149,7 +176,7 @@ class SecurityPreferences(private val context: Context) {
     }
 
     suspend fun verifyPin(pin: String): Boolean {
-        val prefs = context.vaultDataStore.data.first()
+        val prefs = readPrefsSafely()
         val salt = prefs[Keys.PIN_SALT] ?: return false
         val hash = prefs[Keys.PIN_HASH] ?: return false
         val ok = withContext(Dispatchers.Default) {
@@ -157,13 +184,13 @@ class SecurityPreferences(private val context: Context) {
         }
         // Backfill pinLength for legacy accounts that didn't store it yet
         if (ok && (prefs[Keys.PIN_LENGTH] ?: 0) == 0) {
-            context.vaultDataStore.edit { it[Keys.PIN_LENGTH] = pin.length }
+            runCatching { context.vaultDataStore.edit { it[Keys.PIN_LENGTH] = pin.length } }
         }
         return ok
     }
 
     suspend fun verifyRecoveryAnswer(answer: String): Boolean {
-        val prefs = context.vaultDataStore.data.first()
+        val prefs = readPrefsSafely()
         val salt = prefs[Keys.RECOVERY_SALT] ?: return false
         val hash = prefs[Keys.RECOVERY_HASH] ?: return false
         return withContext(Dispatchers.Default) {
@@ -171,8 +198,23 @@ class SecurityPreferences(private val context: Context) {
         }
     }
 
+    suspend fun updateRecoveryQuestion(recoveryQuestionIndex: Int, recoveryAnswer: String) {
+        val normalized = recoveryAnswer.trim().lowercase()
+        require(normalized.length >= 2) { "Recovery answer must be at least 2 characters." }
+        val (recSalt, recHash) = withContext(Dispatchers.Default) {
+            val rs = CryptoVault.generateSalt()
+            val rh = CryptoVault.hashSecret(normalized, rs)
+            CryptoVault.encodeBase64(rs) to rh
+        }
+        context.vaultDataStore.edit { prefs ->
+            prefs[Keys.RECOVERY_Q_INDEX] = recoveryQuestionIndex.coerceIn(0, 3)
+            prefs[Keys.RECOVERY_SALT] = recSalt
+            prefs[Keys.RECOVERY_HASH] = recHash
+        }
+    }
+
     suspend fun hasRecoveryConfigured(): Boolean {
-        val prefs = context.vaultDataStore.data.first()
+        val prefs = readPrefsSafely()
         return !prefs[Keys.RECOVERY_HASH].isNullOrBlank()
     }
 
@@ -181,7 +223,8 @@ class SecurityPreferences(private val context: Context) {
     }
 
     suspend fun setAutoLockSeconds(seconds: Int) {
-        context.vaultDataStore.edit { it[Keys.AUTO_LOCK_SECONDS] = seconds }
+        val safeSeconds = if (seconds in ALLOWED_AUTO_LOCK_SECONDS) seconds else 60
+        context.vaultDataStore.edit { it[Keys.AUTO_LOCK_SECONDS] = safeSeconds }
     }
 
     suspend fun setExpiryNotificationsEnabled(enabled: Boolean) {
@@ -218,8 +261,12 @@ class SecurityPreferences(private val context: Context) {
         context.vaultDataStore.edit { it[Keys.USE_BS_FOR_BIRTHDAYS] = useBs }
     }
 
+    suspend fun setIntruderSelfieEnabled(enabled: Boolean) {
+        context.vaultDataStore.edit { it[Keys.INTRUDER_SELFIE_ENABLED] = enabled }
+    }
+
     suspend fun getSentNotificationKeys(): Set<String> {
-        val prefs = context.vaultDataStore.data.first()
+        val prefs = readPrefsSafely()
         val raw = prefs[Keys.SENT_NOTIF_LOG].orEmpty()
         return if (raw.isBlank()) emptySet() else raw.split("|").toSet()
     }
@@ -238,4 +285,91 @@ class SecurityPreferences(private val context: Context) {
             }
         }
     }
+
+    suspend fun exportAccountSnapshot(): AccountBackupSnapshot {
+        val prefs = readPrefsSafely()
+        return AccountBackupSnapshot(
+            ownerName = prefs[Keys.OWNER_NAME] ?: "",
+            ownerContact = prefs[Keys.OWNER_CONTACT] ?: "",
+            pinHash = prefs[Keys.PIN_HASH] ?: "",
+            pinSalt = prefs[Keys.PIN_SALT] ?: "",
+            pinLength = prefs[Keys.PIN_LENGTH] ?: 0,
+            recoveryQuestionIndex = prefs[Keys.RECOVERY_Q_INDEX] ?: 0,
+            recoveryHash = prefs[Keys.RECOVERY_HASH] ?: "",
+            recoverySalt = prefs[Keys.RECOVERY_SALT] ?: "",
+            languageCode = prefs[Keys.LANGUAGE] ?: "en",
+            backupGmailAddress = prefs[Keys.BACKUP_GMAIL_ADDRESS] ?: "",
+            githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG] ?: "",
+            useBsForBirthdays = prefs[Keys.USE_BS_FOR_BIRTHDAYS] ?: true,
+            biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: true,
+            autoLockSeconds = prefs[Keys.AUTO_LOCK_SECONDS] ?: 60,
+            expiryNotificationsEnabled = prefs[Keys.EXPIRY_NOTIF_ENABLED] ?: true,
+            birthdayNotificationsEnabled = prefs[Keys.BIRTHDAY_NOTIF_ENABLED] ?: true,
+            autoBackupEnabled = prefs[Keys.AUTO_BACKUP_ENABLED] ?: true,
+            intruderSelfieEnabled = prefs[Keys.INTRUDER_SELFIE_ENABLED] ?: true
+        )
+    }
+
+    suspend fun restoreAccountSnapshot(snapshot: AccountBackupSnapshot) {
+        context.vaultDataStore.edit { prefs ->
+            if (snapshot.ownerName.isNotBlank()) prefs[Keys.OWNER_NAME] = snapshot.ownerName.trim()
+            if (snapshot.ownerContact.isNotBlank()) prefs[Keys.OWNER_CONTACT] = snapshot.ownerContact.trim()
+            if (snapshot.pinHash.isNotBlank() && snapshot.pinSalt.isNotBlank()) {
+                prefs[Keys.PIN_HASH] = snapshot.pinHash
+                prefs[Keys.PIN_SALT] = snapshot.pinSalt
+                prefs[Keys.PIN_LENGTH] = if (snapshot.pinLength in 4..8) snapshot.pinLength else 0
+            }
+            if (snapshot.recoveryHash.isNotBlank() && snapshot.recoverySalt.isNotBlank()) {
+                prefs[Keys.RECOVERY_Q_INDEX] = snapshot.recoveryQuestionIndex.coerceIn(0, 3)
+                prefs[Keys.RECOVERY_HASH] = snapshot.recoveryHash
+                prefs[Keys.RECOVERY_SALT] = snapshot.recoverySalt
+            }
+            prefs[Keys.LANGUAGE] = if (snapshot.languageCode == "ne") "ne" else "en"
+            if (snapshot.backupGmailAddress.isNotBlank()) {
+                prefs[Keys.BACKUP_GMAIL_ADDRESS] = snapshot.backupGmailAddress.trim()
+            }
+            if (snapshot.githubRepoSlug.isNotBlank()) {
+                prefs[Keys.GITHUB_REPO_SLUG] = snapshot.githubRepoSlug.trim()
+            }
+            prefs[Keys.USE_BS_FOR_BIRTHDAYS] = snapshot.useBsForBirthdays
+            prefs[Keys.BIOMETRIC_ENABLED] = snapshot.biometricEnabled
+            prefs[Keys.AUTO_LOCK_SECONDS] =
+                if (snapshot.autoLockSeconds in ALLOWED_AUTO_LOCK_SECONDS) snapshot.autoLockSeconds else 60
+            prefs[Keys.EXPIRY_NOTIF_ENABLED] = snapshot.expiryNotificationsEnabled
+            prefs[Keys.BIRTHDAY_NOTIF_ENABLED] = snapshot.birthdayNotificationsEnabled
+            prefs[Keys.AUTO_BACKUP_ENABLED] = snapshot.autoBackupEnabled
+            prefs[Keys.INTRUDER_SELFIE_ENABLED] = snapshot.intruderSelfieEnabled
+        }
+    }
+
+    companion object {
+        val ALLOWED_AUTO_LOCK_SECONDS = setOf(30, 60, 300)
+    }
+
+    suspend fun clearAllPreferences() {
+        context.vaultDataStore.edit { it.clear() }
+    }
+}
+
+data class AccountBackupSnapshot(
+    val ownerName: String = "",
+    val ownerContact: String = "",
+    val pinHash: String = "",
+    val pinSalt: String = "",
+    val pinLength: Int = 0,
+    val recoveryQuestionIndex: Int = 0,
+    val recoveryHash: String = "",
+    val recoverySalt: String = "",
+    val languageCode: String = "en",
+    val backupGmailAddress: String = "",
+    val githubRepoSlug: String = "",
+    val useBsForBirthdays: Boolean = true,
+    val biometricEnabled: Boolean = true,
+    val autoLockSeconds: Int = 60,
+    val expiryNotificationsEnabled: Boolean = true,
+    val birthdayNotificationsEnabled: Boolean = true,
+    val autoBackupEnabled: Boolean = true,
+    val intruderSelfieEnabled: Boolean = true
+) {
+    val hasPin: Boolean get() = pinHash.isNotBlank() && pinSalt.isNotBlank()
 }

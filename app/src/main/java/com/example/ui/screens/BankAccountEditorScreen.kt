@@ -126,7 +126,7 @@ fun BankAccountEditorScreen(
     }
 
     val initialMeta = remember(existingDocument?.id) {
-        existingDocument?.let { BankAccountCodec.decodeNotes(it.notes) } ?: BankAccountMeta(bankKey = "nic_asia")
+        existingDocument?.let { BankAccountCodec.decodeNotes(it.notes) } ?: BankAccountMeta(bankKey = "nabil")
     }
     val initialBank = remember(existingDocument?.id) {
         NepalBanks.findByKeyOrName(initialMeta.bankKey, existingDocument?.name)
@@ -159,6 +159,7 @@ fun BankAccountEditorScreen(
     val activeBank = remember(selectedBankKey, bankName) {
         NepalBanks.findByKeyOrName(selectedBankKey, bankName)
     }
+    val popularBanks = remember { NepalBanks.popularBanks() }
 
     val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) {
@@ -318,6 +319,54 @@ fun BankAccountEditorScreen(
                         }
                     }
 
+                    // Quick-select popular Nepal banks & wallets strip
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        popularBanks.forEach { bank ->
+                            val isSelected = selectedBankKey == bank.key
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isSelected) Color(bank.primaryColorHex).copy(alpha = 0.14f) else PureWhite,
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) Color(bank.primaryColorHex) else MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+                                ),
+                                onClick = {
+                                    selectedBankKey = bank.key
+                                    bankName = bank.name
+                                    bankNameError = false
+                                    swiftCode = bank.swiftCode
+                                    customLogoPath = null
+                                    if (bank.group == com.example.data.BankGroup.WALLET) {
+                                        accountType = "Wallet"
+                                    } else if (accountType == "Wallet") {
+                                        accountType = "Saving"
+                                    }
+                                },
+                                modifier = Modifier.testTag("quick_bank_${bank.key}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    BankLogoArtwork(bank = bank, size = 28.dp)
+                                    Text(
+                                        text = bank.shortName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) Color(bank.primaryColorHex) else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -340,7 +389,21 @@ fun BankAccountEditorScreen(
 
                     OutlinedTextField(
                         value = bankName,
-                        onValueChange = { bankName = it; bankNameError = false },
+                        onValueChange = { typed ->
+                            bankName = typed
+                            bankNameError = false
+                            val matched = NepalBanks.matchByName(typed)
+                            if (matched != null) {
+                                val prevBank = NepalBanks.findByKey(selectedBankKey)
+                                selectedBankKey = matched.key
+                                if (swiftCode.isBlank() || swiftCode == prevBank?.swiftCode) {
+                                    swiftCode = matched.swiftCode
+                                }
+                            } else {
+                                // Clear stale bank key so the wrong bank logo is never displayed
+                                selectedBankKey = "custom"
+                            }
+                        },
                         label = { Text(if (s.isNepali) "बैंकको नाम *" else "Bank Name *") },
                         isError = bankNameError,
                         leadingIcon = { Icon(Icons.Outlined.AccountBalance, contentDescription = null, tint = CrimsonPrimary) },
@@ -555,10 +618,18 @@ fun BankAccountEditorScreen(
             customLogoPath = customLogoPath,
             onSelectBank = { bank ->
                 selectedBankKey = bank.key
+                customLogoPath = null
                 if (bank.key != "custom") {
                     bankName = bank.name
-                    if (bank.swiftCode.isNotBlank()) swiftCode = bank.swiftCode
-                    if (bank.group.name == "WALLET") accountType = "Wallet"
+                    bankNameError = false
+                    swiftCode = bank.swiftCode
+                    if (bank.group == com.example.data.BankGroup.WALLET) {
+                        accountType = "Wallet"
+                    } else if (accountType == "Wallet") {
+                        accountType = "Saving"
+                    }
+                } else {
+                    swiftCode = ""
                 }
                 showBankPicker = false
             },

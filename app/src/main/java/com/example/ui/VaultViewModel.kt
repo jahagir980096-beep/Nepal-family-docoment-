@@ -16,7 +16,12 @@ import com.example.data.local.FamilyMemberEntity
 import com.example.data.local.ImportantDateEntity
 import com.example.data.local.VaultSettingsState
 import com.example.notifications.ReminderWorker
+import androidx.lifecycle.LifecycleOwner
 import com.example.security.BackupResult
+import com.example.security.DiscoveredBackup
+import com.example.security.IntruderAlertManager
+import com.example.security.IntruderAlertRecord
+import com.example.security.IntruderCameraHelper
 import com.example.security.RestoreResult
 import com.example.util.ApkDownloadState
 import com.example.util.AppUpdateDownloader
@@ -30,10 +35,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class DocumentStatus { VALID, EXPIRING_SOON, EXPIRED, NO_EXPIRY }
@@ -99,34 +106,42 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val backupManager = app.backupManager
 
     val settings: StateFlow<VaultSettingsState> = preferences.settingsFlow
+        .catch { emit(VaultSettingsState()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, VaultSettingsState())
 
     // Guest Demo Mode (strictly in-memory — never written to Room SQLite)
     private val _isGuestDemoMode = MutableStateFlow(false)
     val isGuestDemoMode: StateFlow<Boolean> = _isGuestDemoMode.asStateFlow()
 
+    private val _isEnteringGuest = MutableStateFlow(false)
+    val isEnteringGuest: StateFlow<Boolean> = _isEnteringGuest.asStateFlow()
+
     private val _demoMembers = MutableStateFlow<List<FamilyMemberEntity>>(emptyList())
     private val _demoDocuments = MutableStateFlow<List<DocumentEntity>>(emptyList())
     private var nextDemoId = -500L
 
     val categories: StateFlow<List<DocumentCategoryEntity>> = repository.categoriesFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val members: StateFlow<List<FamilyMemberEntity>> = combine(
-        repository.membersFlow,
+        repository.membersFlow.catch { emit(emptyList()) },
         _isGuestDemoMode,
         _demoMembers
     ) { real, isDemo, demo -> if (isDemo) demo else real }
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val documents: StateFlow<List<DocumentEntity>> = combine(
-        repository.documentsFlow,
+        repository.documentsFlow.catch { emit(emptyList()) },
         _isGuestDemoMode,
         _demoDocuments
     ) { real, isDemo, demo -> if (isDemo) demo else real }
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val importantDates: StateFlow<List<ImportantDateEntity>> = repository.importantDatesFlow
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Lock / Session state
@@ -167,6 +182,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val downloadState: StateFlow<ApkDownloadState> = _downloadState.asStateFlow()
     private var downloadJob: Job? = null
 
+    // Auto-discovered local .nvault backups for the Login / Setup screen
+    private val _discoveredBackups = MutableStateFlow<List<DiscoveredBackup>>(emptyList())
+    val discoveredBackups: StateFlow<List<DiscoveredBackup>> = _discoveredBackups.asStateFlow()
+
+    // Intruder wrong-PIN alerts (auto-purged strictly after 12 hours)
+    private val _intruderAlerts = MutableStateFlow<List<IntruderAlertRecord>>(emptyList())
+    val intruderAlerts: StateFlow<List<IntruderAlertRecord>> = _intruderAlerts.asStateFlow()
+
     // Calendar mode (BS / AD)
     private val _calendarUseBs = MutableStateFlow(true)
     val calendarUseBs: StateFlow<Boolean> = _calendarUseBs.asStateFlow()
@@ -190,9 +213,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            repository.ensureCategoriesSeeded()
-            _hasRecovery.value = preferences.hasRecoveryConfigured()
+            runCatching { repository.ensureCategoriesSeeded() }
+            runCatching { _hasRecovery.value = preferences.hasRecoveryConfigured() }
+            refreshIntruderAlerts()
             refreshStorageUsage()
+            refreshDiscoveredBackups()
+        }
+    }
+
+    fun refreshIntruderAlerts() {
+        viewModelScope.launch {
+            runCatching { _intruderAlerts.value = IntruderAlertManager.getActiveAlerts(app) }
+        }
+    }
+
+    fun refreshDiscoveredBackups() {
+        viewModelScope.launch {
+            runCatching { _discoveredBackups.value = backupManager.discoverLocalBackups() }
         }
     }
 
@@ -224,6 +261,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
     }.flowOn(Dispatchers.Default)
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val filteredDocuments: StateFlow<List<DocumentWithStatus>> = combine(
@@ -256,6 +294,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             matchesFilter && matchesMember && matchesCategory && matchesQuery
         }
     }.flowOn(Dispatchers.Default)
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val dashboardSummary: StateFlow<DashboardSummary> = combine(
@@ -295,6 +334,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             alertDocs = alertDocs
         )
     }.flowOn(Dispatchers.Default)
+        .catch { emit(DashboardSummary()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardSummary())
 
     // Toast helpers
@@ -315,7 +355,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     // Language
     fun setLanguage(code: String) {
-        viewModelScope.launch { preferences.setLanguage(code) }
+        viewModelScope.launch { runCatching { preferences.setLanguage(code) } }
     }
 
     // Auth / Lock
@@ -325,56 +365,97 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         pin: String,
         recoveryQIndex: Int,
         recoveryAnswer: String,
+        biometricEnabled: Boolean? = null,
         onDone: () -> Unit
     ) {
         viewModelScope.launch {
-            preferences.saveAccountAndPin(ownerName, ownerContact, pin, recoveryQIndex, recoveryAnswer)
-            _isGuestDemoMode.value = false
-            _demoMembers.value = emptyList()
-            _demoDocuments.value = emptyList()
-            _hasRecovery.value = true
-            _isUnlocked.value = true
-            onDone()
+            runCatching {
+                preferences.saveAccountAndPin(
+                    ownerName = ownerName,
+                    ownerContact = ownerContact,
+                    pin = pin,
+                    recoveryQuestionIndex = recoveryQIndex,
+                    recoveryAnswer = recoveryAnswer,
+                    biometricEnabled = biometricEnabled
+                )
+            }.onSuccess {
+                _isGuestDemoMode.value = false
+                _demoMembers.value = emptyList()
+                _demoDocuments.value = emptyList()
+                _hasRecovery.value = true
+                _isUnlocked.value = true
+                onDone()
+            }.onFailure { t ->
+                showToast(t.localizedMessage ?: "Unable to create account")
+            }
         }
     }
 
     fun updateAccountProfile(ownerName: String, ownerContact: String) {
         viewModelScope.launch {
-            preferences.updateAccountProfile(ownerName, ownerContact)
+            runCatching { preferences.updateAccountProfile(ownerName, ownerContact) }
         }
     }
 
     fun setupPin(pin: String, recoveryQIndex: Int, recoveryAnswer: String, onDone: () -> Unit) {
         viewModelScope.launch {
-            preferences.savePin(pin, recoveryQIndex, recoveryAnswer)
-            _hasRecovery.value = true
-            _isUnlocked.value = true
-            onDone()
+            runCatching {
+                preferences.savePin(pin, recoveryQIndex, recoveryAnswer)
+            }.onSuccess {
+                _hasRecovery.value = true
+                _isUnlocked.value = true
+                onDone()
+            }.onFailure { t ->
+                showToast(t.localizedMessage ?: "Unable to save PIN")
+            }
         }
     }
 
     fun unlockWithPin(pin: String, onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
-            val ok = preferences.verifyPin(pin)
-            if (ok) _isUnlocked.value = true
+            val ok = runCatching { preferences.verifyPin(pin) }.getOrDefault(false)
+            if (ok) {
+                _isUnlocked.value = true
+                refreshIntruderAlerts()
+            }
             onResult(ok)
         }
     }
 
     fun unlockWithBiometric() {
         _isUnlocked.value = true
+        refreshIntruderAlerts()
     }
 
     fun enterGuestMode() {
         // Guest entry is permitted strictly before a PIN/account is set up
-        if (!settings.value.isPinConfigured) {
-            viewModelScope.launch {
-                repository.ensureCategoriesSeeded()
-                val cats = repository.getAllCategoriesOnce()
-                _demoMembers.value = GuestDemoData.sampleMembers()
-                _demoDocuments.value = GuestDemoData.sampleDocuments(cats)
+        if (settings.value.isPinConfigured || _isEnteringGuest.value || _isGuestDemoMode.value) return
+        _isEnteringGuest.value = true
+        viewModelScope.launch {
+            try {
+                val (demoMembers, demoDocuments) = withContext(Dispatchers.Default) {
+                    repository.ensureCategoriesSeeded()
+                    val cats = repository.getAllCategoriesOnce()
+                    val members = GuestDemoData.sampleMembers()
+                    val docs = GuestDemoData.sampleDocuments(cats)
+                    members to docs
+                }
+                _searchQuery.value = ""
+                _docFilter.value = DocFilterMode.ALL
+                _selectedMemberFilterId.value = null
+                _selectedCategoryFilterId.value = null
+                _demoMembers.value = demoMembers
+                _demoDocuments.value = demoDocuments
                 _isGuestDemoMode.value = true
                 _isUnlocked.value = true
+            } catch (t: Throwable) {
+                val isNepali = settings.value.languageCode == "ne"
+                showToast(
+                    if (isNepali) "गेस्ट मोड खोल्न समस्या आयो: ${t.localizedMessage ?: "पुनः प्रयास गर्नुहोस्"}"
+                    else "Unable to open Guest mode: ${t.localizedMessage ?: "Please try again"}"
+                )
+            } finally {
+                _isEnteringGuest.value = false
             }
         }
     }
@@ -385,24 +466,50 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _demoDocuments.value = emptyList()
         _selectedCategoryFilterId.value = null
         _selectedMemberFilterId.value = null
+        backgroundTimestampMs = 0L
         _isUnlocked.value = false
     }
 
     fun verifyRecoveryAndResetPin(answer: String, newPin: String, onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
-            val ok = preferences.verifyRecoveryAnswer(answer)
-            if (ok) {
-                preferences.savePin(newPin)
-                _isUnlocked.value = true
-            }
+            val ok = runCatching {
+                val matched = preferences.verifyRecoveryAnswer(answer)
+                if (matched) {
+                    preferences.savePin(newPin)
+                    _isUnlocked.value = true
+                }
+                matched
+            }.getOrDefault(false)
             onResult(ok)
         }
     }
 
     fun changePin(currentPin: String, newPin: String, onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
-            val ok = preferences.verifyPin(currentPin)
-            if (ok) preferences.savePin(newPin)
+            val ok = runCatching {
+                val matched = preferences.verifyPin(currentPin)
+                if (matched) preferences.savePin(newPin)
+                matched
+            }.getOrDefault(false)
+            onResult(ok)
+        }
+    }
+
+    fun updateRecoveryQuestion(
+        currentPin: String,
+        questionIndex: Int,
+        answer: String,
+        onResult: (Boolean) -> Unit
+    ) {
+        viewModelScope.launch {
+            val ok = runCatching {
+                val matched = preferences.verifyPin(currentPin)
+                if (matched) {
+                    preferences.updateRecoveryQuestion(questionIndex, answer)
+                    _hasRecovery.value = preferences.hasRecoveryConfigured()
+                }
+                matched
+            }.getOrDefault(false)
             onResult(ok)
         }
     }
@@ -412,47 +519,100 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppResumed() {
+        refreshIntruderAlerts()
+        val pausedAt = backgroundTimestampMs
+        backgroundTimestampMs = 0L
         val currentSettings = settings.value
-        if (!currentSettings.isPinConfigured || !_isUnlocked.value) return
-        if (backgroundTimestampMs == 0L) return
-        val elapsedSeconds = (System.currentTimeMillis() - backgroundTimestampMs) / 1000L
-        if (elapsedSeconds >= currentSettings.autoLockSeconds) {
+        if (shouldAutoLock(currentSettings.isPinConfigured, _isUnlocked.value, pausedAt, System.currentTimeMillis(), currentSettings.autoLockSeconds)) {
             _isUnlocked.value = false
+        }
+    }
+
+    fun setIntruderSelfieEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setIntruderSelfieEnabled(enabled) }
+    }
+
+    fun onWrongPinThresholdReached(
+        attemptedPin: String,
+        attemptNumber: Int,
+        lifecycleOwner: LifecycleOwner
+    ) {
+        app.applicationScope.launch {
+            val capturedFile = if (
+                settings.value.intruderSelfieEnabled &&
+                IntruderCameraHelper.hasCameraPermission(app)
+            ) {
+                val dest = IntruderAlertManager.newSelfieFile(app)
+                IntruderCameraHelper.captureFrontSelfieHeadless(app, lifecycleOwner, dest)
+            } else {
+                null
+            }
+            IntruderAlertManager.recordAttempt(
+                context = app,
+                attemptedPin = attemptedPin,
+                attemptNumber = attemptNumber,
+                photoPath = capturedFile?.absolutePath
+            )
+            _intruderAlerts.value = IntruderAlertManager.getActiveAlerts(app)
+            refreshStorageUsage()
+        }
+    }
+
+    fun deleteIntruderAlert(alertId: String) {
+        viewModelScope.launch {
+            _intruderAlerts.value = IntruderAlertManager.deleteAlert(app, alertId)
+            refreshStorageUsage()
+        }
+    }
+
+    fun clearAllIntruderAlerts() {
+        viewModelScope.launch {
+            IntruderAlertManager.clearAllAlerts(app)
+            _intruderAlerts.value = emptyList()
+            refreshStorageUsage()
         }
     }
 
     // Settings mutations
     fun setBiometricEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferences.setBiometricEnabled(enabled) }
+        viewModelScope.launch { runCatching { preferences.setBiometricEnabled(enabled) } }
     }
 
     fun setAutoLockSeconds(seconds: Int) {
-        viewModelScope.launch { preferences.setAutoLockSeconds(seconds) }
+        viewModelScope.launch { runCatching { preferences.setAutoLockSeconds(seconds) } }
     }
 
     fun setExpiryNotificationsEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferences.setExpiryNotificationsEnabled(enabled) }
+        viewModelScope.launch { runCatching { preferences.setExpiryNotificationsEnabled(enabled) } }
     }
 
     fun setBirthdayNotificationsEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferences.setBirthdayNotificationsEnabled(enabled) }
+        viewModelScope.launch { runCatching { preferences.setBirthdayNotificationsEnabled(enabled) } }
     }
 
     fun setAutoBackupEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferences.setAutoBackupEnabled(enabled) }
+        viewModelScope.launch {
+            runCatching {
+                preferences.setAutoBackupEnabled(enabled)
+                if (enabled && !_isGuestDemoMode.value && settings.value.isPinConfigured) {
+                    backupManager.runAutoLocalBackup()
+                    refreshStorageUsage()
+                }
+            }
+        }
     }
 
     fun setUseBsForBirthdays(useBs: Boolean) {
-        viewModelScope.launch { preferences.setUseBsForBirthdays(useBs) }
+        viewModelScope.launch { runCatching { preferences.setUseBsForBirthdays(useBs) } }
     }
 
     fun setGithubRepoSlug(slug: String) {
-        viewModelScope.launch { preferences.setGithubRepoSlug(slug) }
+        viewModelScope.launch { runCatching { preferences.setGithubRepoSlug(slug) } }
     }
 
     fun triggerRemindersNow(onResult: (Int) -> Unit) {
         viewModelScope.launch {
-            val count = ReminderWorker.runChecks(app, forceAllowToday = true)
+            val count = runCatching { ReminderWorker.runChecks(app, forceAllowToday = true) }.getOrDefault(0)
             onResult(count)
         }
     }
@@ -467,10 +627,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val id = repository.saveMember(member)
-            maybeAutoBackup()
-            refreshStorageUsage()
-            onSaved(id)
+            runCatching {
+                val id = repository.saveMember(member)
+                maybeAutoBackup()
+                refreshStorageUsage()
+                onSaved(id)
+            }.onFailure { t ->
+                showToast(t.localizedMessage ?: "Unable to save member")
+            }
         }
     }
 
@@ -480,16 +644,24 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            repository.deleteMember(member)
-            maybeAutoBackup()
-            refreshStorageUsage()
+            runCatching {
+                repository.deleteMember(member)
+                maybeAutoBackup()
+                refreshStorageUsage()
+            }.onFailure { t ->
+                showToast(t.localizedMessage ?: "Unable to delete member")
+            }
         }
     }
 
     fun addCustomCategory(nameEn: String, nameNe: String, onSaved: (Long) -> Unit = {}) {
         viewModelScope.launch {
-            val id = repository.addCustomCategory(nameEn, nameNe)
-            onSaved(id)
+            runCatching {
+                val id = repository.addCustomCategory(nameEn, nameNe)
+                onSaved(id)
+            }.onFailure { t ->
+                showToast(t.localizedMessage ?: "Unable to add category")
+            }
         }
     }
 
@@ -504,12 +676,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val safeDoc = if (doc.id < 0L) doc.copy(id = 0L) else doc
-            val id = repository.saveDocument(safeDoc)
-            _editorDraft.value = null
-            maybeAutoBackup()
-            refreshStorageUsage()
-            onSaved(id)
+            runCatching {
+                val safeDoc = if (doc.id < 0L) doc.copy(id = 0L) else doc
+                val id = repository.saveDocument(safeDoc)
+                _editorDraft.value = null
+                maybeAutoBackup()
+                refreshStorageUsage()
+                onSaved(id)
+            }.onFailure { t ->
+                showToast(t.localizedMessage ?: "Unable to save document")
+            }
         }
     }
 
@@ -520,51 +696,89 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            repository.deleteDocument(doc)
-            _editorDraft.value = null
-            maybeAutoBackup()
-            refreshStorageUsage()
+            runCatching {
+                repository.deleteDocument(doc)
+                _editorDraft.value = null
+                maybeAutoBackup()
+                refreshStorageUsage()
+            }.onFailure { t ->
+                showToast(t.localizedMessage ?: "Unable to delete document")
+            }
         }
     }
 
     fun addImportantDate(date: ImportantDateEntity) {
         viewModelScope.launch {
-            repository.addImportantDate(date)
-            maybeAutoBackup()
+            runCatching {
+                repository.addImportantDate(date)
+                maybeAutoBackup()
+            }
         }
     }
 
     fun deleteImportantDate(date: ImportantDateEntity) {
         viewModelScope.launch {
-            repository.deleteImportantDate(date)
-            maybeAutoBackup()
+            runCatching {
+                repository.deleteImportantDate(date)
+                maybeAutoBackup()
+            }
         }
     }
 
     private suspend fun maybeAutoBackup() {
         if (settings.value.autoBackupEnabled) {
-            backupManager.runAutoLocalBackup()
+            runCatching { backupManager.runAutoLocalBackup() }
         }
     }
 
     fun refreshStorageUsage() {
         viewModelScope.launch {
-            _storageBytes.value = repository.calculateStorageUsedBytes()
+            runCatching { _storageBytes.value = repository.calculateStorageUsedBytes() }
         }
     }
 
     // Encrypted Backup & Restore
     fun createBackup(password: String, onResult: (Result<BackupResult>) -> Unit) {
+        if (_isGuestDemoMode.value) {
+            val isNepali = settings.value.languageCode == "ne"
+            onResult(
+                Result.failure(
+                    IllegalStateException(
+                        if (isNepali) "गेस्ट मोडमा ब्याकअप हुँदैन। पहिले खाता र पिन बनाउनुहोस्।"
+                        else "Guest demo mode cannot create vault backups. Create an account & PIN first."
+                    )
+                )
+            )
+            return
+        }
         viewModelScope.launch {
             val res = runCatching { backupManager.saveBackupToDownloads(password) }
+            if (res.isSuccess) {
+                refreshDiscoveredBackups()
+            }
             refreshStorageUsage()
             onResult(res)
         }
     }
 
     fun createBackupToUri(uri: Uri, password: String, onResult: (Result<BackupResult>) -> Unit) {
+        if (_isGuestDemoMode.value) {
+            val isNepali = settings.value.languageCode == "ne"
+            onResult(
+                Result.failure(
+                    IllegalStateException(
+                        if (isNepali) "गेस्ट मोडमा ब्याकअप हुँदैन। पहिले खाता र पिन बनाउनुहोस्।"
+                        else "Guest demo mode cannot create vault backups. Create an account & PIN first."
+                    )
+                )
+            )
+            return
+        }
         viewModelScope.launch {
             val res = runCatching { backupManager.createEncryptedBackupToUri(uri, password) }
+            if (res.isSuccess) {
+                refreshDiscoveredBackups()
+            }
             refreshStorageUsage()
             onResult(res)
         }
@@ -578,7 +792,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun verifyBackup(uri: Uri, password: String, onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
-            val valid = backupManager.verifyBackupFile(uri, password)
+            val valid = runCatching { backupManager.verifyBackupFile(uri, password) }.getOrDefault(false)
             onResult(valid)
         }
     }
@@ -586,7 +800,110 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun restoreBackup(uri: Uri, password: String, onResult: (Result<RestoreResult>) -> Unit) {
         viewModelScope.launch {
             val res = runCatching { backupManager.restoreFromBackup(uri, password) }
+            if (res.isSuccess) {
+                _isGuestDemoMode.value = false
+                _demoMembers.value = emptyList()
+                _demoDocuments.value = emptyList()
+                _hasRecovery.value = preferences.hasRecoveryConfigured()
+                refreshDiscoveredBackups()
+            }
             refreshStorageUsage()
+            onResult(res)
+        }
+    }
+
+    fun refreshSettingsMetrics() {
+        refreshIntruderAlerts()
+        refreshStorageUsage()
+    }
+
+    companion object {
+        fun shouldAutoLock(
+            isPinConfigured: Boolean,
+            isUnlocked: Boolean,
+            pausedAtMs: Long,
+            nowMs: Long,
+            autoLockSeconds: Int
+        ): Boolean {
+            if (!isPinConfigured || !isUnlocked || pausedAtMs <= 0L) return false
+            val elapsedSeconds = ((nowMs - pausedAtMs).coerceAtLeast(0L)) / 1000L
+            return elapsedSeconds >= autoLockSeconds.coerceAtLeast(1)
+        }
+    }
+
+    /**
+     * Restores a complete .nvault backup (family, documents, images, AND account profile + PIN + recovery)
+     * directly from the Login / Create Account screen.
+     * If the backup includes a saved PIN, keeps the vault locked so the user unlocks with their restored PIN.
+     */
+    fun restoreBackupFromLogin(uri: Uri, password: String, onResult: (Result<RestoreResult>) -> Unit) {
+        viewModelScope.launch {
+            val res = runCatching { backupManager.restoreFromBackup(uri, password) }
+            res.onSuccess { restored ->
+                _isGuestDemoMode.value = false
+                _demoMembers.value = emptyList()
+                _demoDocuments.value = emptyList()
+                _hasRecovery.value = preferences.hasRecoveryConfigured()
+                refreshStorageUsage()
+                // If backup restored a PIN, keep locked so the user enters their restored PIN on Welcome Back screen!
+                _isUnlocked.value = !restored.accountRestored
+                val isNepali = settings.value.languageCode == "ne"
+                val msg = if (isNepali) {
+                    if (restored.accountRestored) {
+                        "रिस्टोर सफल: ${restored.memberCount} सदस्य, ${restored.documentCount} कागजात र तपाईंको पिन फर्कियो। अब आफ्नो पिन हालेर खोल्नुहोस्।"
+                    } else {
+                        "रिस्टोर सफल: ${restored.memberCount} सदस्य, ${restored.documentCount} कागजात फर्कियो।"
+                    }
+                } else {
+                    if (restored.accountRestored) {
+                        "Restored ${restored.memberCount} members, ${restored.documentCount} documents & your PIN! Enter your PIN to unlock."
+                    } else {
+                        "Restored ${restored.memberCount} members & ${restored.documentCount} documents!"
+                    }
+                }
+                showToast(msg)
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+            onResult(res)
+        }
+    }
+
+    /**
+     * Creates an encrypted .nvault backup (including account profile + PIN + all data)
+     * directly from the Login / PIN Lock screen after verifying the user's current PIN.
+     */
+    fun backupFromLogin(
+        currentPin: String,
+        backupPassword: String,
+        destinationUri: Uri?,
+        onResult: (Result<BackupResult>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val pinValid = runCatching { preferences.verifyPin(currentPin) }.getOrDefault(false)
+            if (!pinValid) {
+                val isNepali = settings.value.languageCode == "ne"
+                onResult(
+                    Result.failure(
+                        IllegalArgumentException(
+                            if (isNepali) "हालको पिन मिलेन। सही पिन हाल्नुहोस्।" else "Incorrect current PIN."
+                        )
+                    )
+                )
+                return@launch
+            }
+            val res = runCatching {
+                if (destinationUri != null) {
+                    backupManager.createEncryptedBackupToUri(destinationUri, backupPassword)
+                } else {
+                    backupManager.saveBackupToDownloads(backupPassword)
+                }
+            }
+            if (res.isSuccess) {
+                refreshStorageUsage()
+                refreshDiscoveredBackups()
+            }
             onResult(res)
         }
     }
@@ -612,13 +929,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (repoSlug.isNotBlank()) {
-                preferences.setGithubRepoSlug(resolvedSlug)
+                runCatching { preferences.setGithubRepoSlug(resolvedSlug) }
             }
             if (_downloadState.value !is ApkDownloadState.Downloading) {
                 _downloadState.value = ApkDownloadState.Idle
             }
             _updateState.value = UpdateCheckUiState.Checking
-            val result = GitHubUpdateChecker.checkLatestRelease(resolvedSlug, BuildConfig.VERSION_NAME)
+            val result = runCatching {
+                GitHubUpdateChecker.checkLatestRelease(resolvedSlug, BuildConfig.VERSION_NAME)
+            }.getOrElse { Result.failure(it) }
             _updateState.value = result.fold(
                 onSuccess = { UpdateCheckUiState.Success(it) },
                 onFailure = { UpdateCheckUiState.Error(it.message ?: "Offline") }
@@ -629,9 +948,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun startUpdateDownload(downloadUrl: String, versionTag: String) {
         downloadJob?.cancel()
         downloadJob = viewModelScope.launch {
-            AppUpdateDownloader.enqueueAndTrack(app, downloadUrl, versionTag).collect { state ->
-                _downloadState.value = state
-            }
+            AppUpdateDownloader.enqueueAndTrack(app, downloadUrl, versionTag)
+                .catch { e ->
+                    emit(ApkDownloadState.Failed(e.message ?: "Download failed"))
+                }
+                .collect { state ->
+                    _downloadState.value = state
+                }
         }
     }
 

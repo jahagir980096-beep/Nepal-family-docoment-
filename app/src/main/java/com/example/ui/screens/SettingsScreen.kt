@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,33 +22,46 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.Face
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Password
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -55,7 +69,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -67,23 +84,36 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.local.VaultSettingsState
 import com.example.security.BackupManager
 import com.example.security.BackupResult
 import com.example.security.BiometricHelper
+import com.example.security.BiometricStatus
+import com.example.security.IntruderAlertRecord
+import com.example.security.IntruderCameraHelper
 import com.example.security.RestoreResult
 import com.example.ui.UpdateCheckUiState
 import com.example.ui.components.GlassCard
+import com.example.ui.components.IntruderAlertsDialog
 import com.example.ui.components.LanguageTogglePill
 import com.example.ui.theme.CrimsonPrimary
 import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.StatusExpired
+import com.example.ui.theme.StatusExpiring
+import com.example.ui.theme.StatusExpiringBg
 import com.example.ui.theme.StatusValid
 import com.example.util.ApkDownloadState
 import com.example.util.LocalAppStrings
@@ -97,15 +127,20 @@ private enum class BackupActionMode {
     SAVE_DRIVE_URI
 }
 
+private val SETTINGS_EMAIL_REGEX = Regex("""^[^@\s]+@[^@\s]+\.[^@\s]+$""")
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     settings: VaultSettingsState,
     storageBytes: Long,
     updateState: UpdateCheckUiState,
     downloadState: ApkDownloadState = ApkDownloadState.Idle,
+    isGuestDemoMode: Boolean = false,
     onLanguageChange: (String) -> Unit,
     onUpdateProfile: (name: String, contact: String) -> Unit,
     onChangePin: (current: String, newPin: String, onResult: (Boolean) -> Unit) -> Unit,
+    onUpdateRecoveryQuestion: (currentPin: String, questionIndex: Int, answer: String, onResult: (Boolean) -> Unit) -> Unit = { _, _, _, cb -> cb(false) },
     onBiometricToggle: (Boolean) -> Unit,
     onAutoLockChange: (Int) -> Unit,
     onLockNow: () -> Unit,
@@ -122,14 +157,24 @@ fun SettingsScreen(
     onCheckUpdates: (String) -> Unit,
     onDownloadUpdate: (url: String, versionTag: String) -> Unit = { _, _ -> },
     onOpenDownloadedUpdate: (downloadId: Long, fileName: String) -> Unit = { _, _ -> },
+    intruderAlerts: List<IntruderAlertRecord> = emptyList(),
+    onIntruderSelfieToggle: (Boolean) -> Unit = {},
+    onDeleteIntruderAlert: (String) -> Unit = {},
+    onClearAllIntruderAlerts: () -> Unit = {},
+    onRefreshMetrics: () -> Unit = {},
     onShowToast: (String) -> Unit,
     contentPadding: PaddingValues
 ) {
     val s = LocalAppStrings.current
     val context = LocalContext.current
-    val biometricAvailable = remember { BiometricHelper.canAuthenticate(context) }
+    val activity = context as? FragmentActivity
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var biometricCaps by remember { mutableStateOf(BiometricHelper.getCapabilities(context)) }
+    val biometricAvailable = biometricCaps.isAvailable
+    val isAccountActive = settings.isPinConfigured && !isGuestDemoMode
 
     var showChangePinDialog by remember { mutableStateOf(false) }
+    var showRecoveryUpdateDialog by remember { mutableStateOf(false) }
     var showEditProfileDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
     var backupActionMode by remember { mutableStateOf(BackupActionMode.SAVE_DOWNLOADS) }
@@ -137,11 +182,55 @@ fun SettingsScreen(
     var showRestoreDialog by remember { mutableStateOf(false) }
     var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
     var repoSlug by remember(settings.githubRepoSlug) { mutableStateOf(settings.githubRepoSlug) }
+    var showIntruderDialog by remember { mutableStateOf(false) }
+
+    fun checkNotifPermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    var hasCameraPermission by remember {
+        mutableStateOf(IntruderCameraHelper.hasCameraPermission(context))
+    }
+    var hasNotifPermission by remember {
+        mutableStateOf(checkNotifPermission())
+    }
+
+    LaunchedEffect(Unit) {
+        onRefreshMetrics()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasCameraPermission = IntruderCameraHelper.hasCameraPermission(context)
+                hasNotifPermission = checkNotifPermission()
+                biometricCaps = BiometricHelper.getCapabilities(context)
+                onRefreshMetrics()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+        if (granted) onIntruderSelfieToggle(true)
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) onCheckAlertsNow()
+        hasNotifPermission = granted
+        if (granted) {
+            onCheckAlertsNow()
+        } else {
+            onShowToast(
+                if (s.isNepali) "सूचना अनुमति अस्वीकार भयो। फोनको सेटिङबाट अनुमति दिनुहोस्।"
+                else "Notification permission denied. Enable it in Android Settings to get alerts."
+            )
+        }
     }
 
     val saveToDriveLauncher = rememberLauncherForActivityResult(
@@ -168,6 +257,48 @@ fun SettingsScreen(
     ) {
         item {
             Text(s.settingsTitle, style = MaterialTheme.typography.headlineMedium)
+        }
+
+        if (!isAccountActive) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = StatusExpiringBg,
+                    border = BorderStroke(1.dp, StatusExpiring.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth().testTag("settings_guest_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Outlined.Person, contentDescription = null, tint = StatusExpiring)
+                            Text(
+                                text = if (s.isNepali) "गेस्ट डेमो मोड सक्रिय छ" else "Guest Demo Mode Active",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = StatusExpiring
+                            )
+                        }
+                        Text(
+                            text = if (s.isNepali) "गेस्ट मोडका डेटा अस्थायी मात्र हुन्। पिन, बायोमेट्रिक र ब्याकअप प्रयोग गर्न पहिले खाता र पिन बनाउनुहोस्।"
+                            else "Guest mode data is temporary and not backed up. Create an account & PIN to unlock full security & encrypted backups.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Button(
+                            onClick = onLockNow,
+                            colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("settings_guest_create_account_button")
+                        ) {
+                            Text(if (s.isNepali) "खाता र पिन बनाउनुहोस्" else "Create Account & Set PIN")
+                        }
+                    }
+                }
+            }
         }
 
         // Account Profile
@@ -223,17 +354,100 @@ fun SettingsScreen(
                     }
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(s.biometricLock, style = MaterialTheme.typography.bodyMedium)
-                            if (!biometricAvailable) {
-                                Text("Unavailable on this device", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.Face, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
+                                Text(s.biometricLock, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            }
+                            when {
+                                biometricCaps.status == BiometricStatus.NOT_ENROLLED -> {
+                                    Text(
+                                        text = if (s.isNepali) "फोनमा औँठाछाप वा फेस लक सेट गरिएको छैन"
+                                        else "No fingerprint or face enrolled on this phone",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StatusExpiring
+                                    )
+                                }
+                                !biometricAvailable -> {
+                                    Text(
+                                        text = if (s.isNepali) "यो डिभाइसमा उपलब्ध छैन" else "Unavailable on this device",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                !isAccountActive -> {
+                                    Text(
+                                        text = if (s.isNepali) "पहिले सुरक्षा पिन सेट गर्नुहोस्" else "Set up a security PIN first",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                else -> {
+                                    Text(
+                                        text = if (s.isNepali) "पिनसँगै औँठाछाप र फेस अनलक दुवै काम गर्छ"
+                                        else "Fingerprint & Face Lock active alongside your PIN",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                         Switch(
-                            checked = settings.biometricEnabled && biometricAvailable,
-                            enabled = biometricAvailable,
-                            onCheckedChange = onBiometricToggle
+                            checked = settings.biometricEnabled && biometricAvailable && isAccountActive,
+                            enabled = biometricAvailable && isAccountActive,
+                            onCheckedChange = onBiometricToggle,
+                            modifier = Modifier.testTag("biometric_lock_switch")
                         )
+                    }
+
+                    if (biometricCaps.status == BiometricStatus.NOT_ENROLLED) {
+                        OutlinedButton(
+                            onClick = { BiometricHelper.openBiometricEnrollSettings(context) },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("enroll_biometric_button")
+                        ) {
+                            Icon(Icons.Outlined.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Outlined.Face, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (s.isNepali) "फोन सेटिङमा औँठाछाप / फेस सेट गर्नुहोस्"
+                                else "Set Up Fingerprint / Face in Phone Settings"
+                            )
+                        }
+                    } else if (biometricAvailable && isAccountActive && settings.biometricEnabled && activity != null) {
+                        OutlinedButton(
+                            onClick = {
+                                BiometricHelper.showPrompt(
+                                    activity = activity,
+                                    title = s.biometricPromptTitle,
+                                    subtitle = s.biometricPromptSubtitle,
+                                    negativeButtonText = s.cancel,
+                                    onSuccess = {
+                                        onShowToast(
+                                            if (s.isNepali) "औँठाछाप / फेस लक सफलतापूर्वक प्रमाणित भयो!"
+                                            else "Fingerprint / Face Lock verified!"
+                                        )
+                                    },
+                                    onError = { err -> onShowToast(err) }
+                                )
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("test_biometric_button")
+                        ) {
+                            Icon(Icons.Outlined.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Outlined.Face, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (s.isNepali) "औँठाछाप / फेस लक जाँच गर्नुहोस्"
+                                else "Test Fingerprint / Face Unlock"
+                            )
+                        }
                     }
 
                     Text(s.autoLockTimeout, style = MaterialTheme.typography.labelMedium)
@@ -246,28 +460,128 @@ fun SettingsScreen(
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = CrimsonPrimary,
                                     selectedLabelColor = PureWhite
-                                )
+                                ),
+                                modifier = Modifier.testTag("autolock_chip_$sec")
                             )
                         }
                     }
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
-                            onClick = { showChangePinDialog = true },
-                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (isAccountActive) showChangePinDialog = true else onLockNow()
+                            },
+                            modifier = Modifier.weight(1f).testTag("settings_change_pin_button"),
                             shape = RoundedCornerShape(14.dp)
                         ) {
                             Icon(Icons.Outlined.Password, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(s.changePin)
+                            Text(
+                                if (isAccountActive) s.changePin
+                                else if (s.isNepali) "पिन सेट गर्नुहोस्" else "Set Account & PIN"
+                            )
                         }
                         Button(
                             onClick = onLockNow,
                             colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.testTag("settings_lock_now_button")
+                        ) {
+                            Text(if (isAccountActive) s.lockNow else if (s.isNepali) "साइन आउट" else "Exit Guest")
+                        }
+                    }
+
+                    if (isAccountActive) {
+                        OutlinedButton(
+                            onClick = { showRecoveryUpdateDialog = true },
+                            modifier = Modifier.fillMaxWidth().testTag("settings_update_recovery_button"),
                             shape = RoundedCornerShape(14.dp)
                         ) {
-                            Text(s.lockNow)
+                            Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (s.isNepali) "सुरक्षा प्रश्न / उत्तर बदल्नुहोस्"
+                                else "Update Recovery Question"
+                            )
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (s.isNepali) "गलत पिन घुसपैठ सेल्फी (३+ पटक)" else "Intruder Selfie (3+ Wrong PINs)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (s.isNepali) "गलत पिन र अगाडिको फोटो सेभ हुन्छ र १२ घण्टामा स्वतः डिलिट हुन्छ"
+                                else "Snaps front photo & logs wrong PIN typed; auto-deletes in 12h",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.intruderSelfieEnabled,
+                            onCheckedChange = { enabled ->
+                                onIntruderSelfieToggle(enabled)
+                                if (enabled && !hasCameraPermission) {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            },
+                            modifier = Modifier.testTag("intruder_selfie_switch")
+                        )
+                    }
+
+                    if (settings.intruderSelfieEnabled && !hasCameraPermission) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = StatusExpiringBg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Outlined.CameraAlt, contentDescription = null, tint = StatusExpiring, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = if (s.isNepali) "फोटो खिच्न क्यामेरा अनुमति दिनुहोस्" else "Camera permission required for selfies",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                TextButton(onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                                    Text(if (s.isNepali) "अनुमति" else "Allow", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { showIntruderDialog = true },
+                        modifier = Modifier.fillMaxWidth().testTag("view_intruder_logs_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Security,
+                            contentDescription = null,
+                            tint = if (intruderAlerts.isNotEmpty()) StatusExpired else CrimsonPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (s.isNepali) "घुसपैठ र गलत पिन लग (${intruderAlerts.size})"
+                            else "Intruder & Wrong PIN Log (${intruderAlerts.size})",
+                            color = if (intruderAlerts.isNotEmpty()) StatusExpired else CrimsonPrimary
+                        )
                     }
                 }
             }
@@ -293,19 +607,53 @@ fun SettingsScreen(
                         Text(s.modeBs, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         Switch(checked = settings.useBsForBirthdays, onCheckedChange = onUseBsBirthdaysToggle)
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            OutlinedButton(
-                                onClick = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(14.dp)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (hasNotifPermission) StatusValid.copy(alpha = 0.12f) else StatusExpiringBg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(s.requestNotifPermission, maxLines = 1)
+                                Text(
+                                    text = if (hasNotifPermission) {
+                                        if (s.isNepali) "सूचना अनुमति: सक्रिय ✓" else "Notification Permission: Granted ✓"
+                                    } else {
+                                        if (s.isNepali) "सूचना अनुमति आवश्यक छ" else "Notification Permission Required"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (hasNotifPermission) StatusValid else StatusExpiring,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (!hasNotifPermission) {
+                                    TextButton(onClick = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
+                                        Text(if (s.isNepali) "अनुमति" else "Allow", fontWeight = FontWeight.Bold)
+                                    }
+                                }
                             }
                         }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            onClick = onCheckAlertsNow,
-                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    onShowToast(
+                                        if (s.isNepali) "पहिले सूचना अनुमति दिनुहोस्" else "Please grant notification permission first"
+                                    )
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else if (!settings.expiryNotificationsEnabled && !settings.birthdayNotificationsEnabled) {
+                                    onShowToast(
+                                        if (s.isNepali) "म्याद र जन्मदिन दुवै सूचना बन्द छन्" else "Both expiry and birthday alerts are currently turned off"
+                                    )
+                                } else {
+                                    onCheckAlertsNow()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("settings_check_alerts_now_button"),
                             shape = RoundedCornerShape(14.dp)
                         ) {
                             Text(s.checkAlertsNow, maxLines = 1)
@@ -381,7 +729,11 @@ fun SettingsScreen(
 
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(s.autoLocalBackup, style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = settings.autoBackupEnabled, onCheckedChange = onAutoBackupToggle)
+                        Switch(
+                            checked = settings.autoBackupEnabled,
+                            enabled = isAccountActive,
+                            onCheckedChange = onAutoBackupToggle
+                        )
                     }
                     if (settings.lastBackupTimestamp > 0L) {
                         val formatted = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
@@ -391,7 +743,9 @@ fun SettingsScreen(
 
                     // Primary Gmail / Google Drive Actions
                     Button(
+                        enabled = isAccountActive,
                         onClick = {
+                            pendingSaveUri = null
                             backupActionMode = BackupActionMode.SEND_GMAIL
                             showBackupDialog = true
                         },
@@ -408,6 +762,7 @@ fun SettingsScreen(
                     }
 
                     OutlinedButton(
+                        enabled = isAccountActive,
                         onClick = {
                             saveToDriveLauncher.launch(BackupManager.generateBackupFileName())
                         },
@@ -424,7 +779,9 @@ fun SettingsScreen(
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
+                            enabled = isAccountActive,
                             onClick = {
+                                pendingSaveUri = null
                                 backupActionMode = BackupActionMode.SAVE_DOWNLOADS
                                 showBackupDialog = true
                             },
@@ -717,6 +1074,7 @@ fun SettingsScreen(
     if (showEditProfileDialog) {
         var name by remember { mutableStateOf(settings.ownerName) }
         var contact by remember { mutableStateOf(settings.ownerContact) }
+        var profileError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showEditProfileDialog = false },
             containerColor = PureWhite,
@@ -725,30 +1083,44 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = name,
-                        onValueChange = { name = it },
+                        onValueChange = { name = it; profileError = null },
                         label = { Text(s.accountNameLabel) },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("edit_profile_name_input")
                     )
                     OutlinedTextField(
                         value = contact,
-                        onValueChange = { contact = it },
+                        onValueChange = { contact = it; profileError = null },
                         label = { Text(s.accountContactLabel) },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("edit_profile_contact_input")
                     )
+                    profileError?.let {
+                        Text(it, color = StatusExpired, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        if (name.trim().length >= 2) {
-                            onUpdateProfile(name.trim(), contact.trim())
-                            onShowToast(s.profileUpdated)
-                            showEditProfileDialog = false
+                        val cleanName = name.trim()
+                        val cleanContact = contact.trim()
+                        when {
+                            cleanName.length < 2 -> {
+                                profileError = if (s.isNepali) "कृपया कम्तिमा २ अक्षरको पूरा नाम हाल्नुहोस्।" else "Please enter a full name (at least 2 characters)."
+                            }
+                            cleanContact.contains("@") && !SETTINGS_EMAIL_REGEX.matches(cleanContact) -> {
+                                profileError = if (s.isNepali) "कृपया सही इमेल ठेगाना हाल्नुहोस्।" else "Please enter a valid email address."
+                            }
+                            else -> {
+                                onUpdateProfile(cleanName, cleanContact)
+                                onShowToast(s.profileUpdated)
+                                showEditProfileDialog = false
+                            }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary)
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                    modifier = Modifier.testTag("edit_profile_save_button")
                 ) { Text(s.save) }
             },
             dismissButton = { TextButton(onClick = { showEditProfileDialog = false }) { Text(s.cancel) } }
@@ -757,22 +1129,34 @@ fun SettingsScreen(
 
     if (showChangePinDialog) {
         var current by remember { mutableStateOf("") }
-        var targetLen by remember { mutableStateOf(if (settings.pinLength in listOf(4, 6, 8)) settings.pinLength else 4) }
+        var targetLen by remember { mutableIntStateOf(if (settings.pinLength in listOf(4, 6, 8)) settings.pinLength else 4) }
         var newPin by remember { mutableStateOf("") }
+        var confirmNewPin by remember { mutableStateOf("") }
+        var showPins by remember { mutableStateOf(false) }
+        var busy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
         AlertDialog(
-            onDismissRequest = { showChangePinDialog = false },
+            onDismissRequest = { if (!busy) showChangePinDialog = false },
             containerColor = PureWhite,
             title = { Text(s.changePin, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = current,
-                        onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) current = it; error = null },
+                        onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) { current = it; error = null } },
                         label = { Text(s.currentPin) },
-                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        visualTransformation = if (showPins) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPins = !showPins }) {
+                                Icon(
+                                    imageVector = if (showPins) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showPins) s.hidePin else s.showPin
+                                )
+                            }
+                        },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("change_pin_current_input")
                     )
                     Text(
                         text = if (s.isNepali) "नयाँ पिनको लम्बाइ" else "New PIN Length",
@@ -786,6 +1170,7 @@ fun SettingsScreen(
                                 onClick = {
                                     targetLen = len
                                     newPin = newPin.take(len)
+                                    confirmNewPin = confirmNewPin.take(len)
                                     error = null
                                 },
                                 label = { Text(if (s.isNepali) "$len अंक" else "$len Digits") },
@@ -798,42 +1183,183 @@ fun SettingsScreen(
                     }
                     OutlinedTextField(
                         value = newPin,
-                        onValueChange = { if (it.length <= targetLen && it.all(Char::isDigit)) newPin = it; error = null },
+                        onValueChange = { if (it.length <= targetLen && it.all(Char::isDigit)) { newPin = it; error = null } },
                         label = { Text("${s.newPin} ($targetLen)") },
-                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        visualTransformation = if (showPins) VisualTransformation.None else PasswordVisualTransformation(),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("change_pin_new_input")
+                    )
+                    OutlinedTextField(
+                        value = confirmNewPin,
+                        onValueChange = { if (it.length <= targetLen && it.all(Char::isDigit)) { confirmNewPin = it; error = null } },
+                        label = { Text(if (s.isNepali) "नयाँ पिन पुनः राख्नुहोस् ($targetLen)" else "Confirm New PIN ($targetLen)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        visualTransformation = if (showPins) VisualTransformation.None else PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("change_pin_confirm_input")
                     )
                     error?.let { Text(it, color = StatusExpired, style = MaterialTheme.typography.bodySmall) }
                 }
             },
             confirmButton = {
                 Button(
+                    enabled = !busy,
                     onClick = {
-                        if (newPin.length != targetLen) {
-                            error = if (s.isNepali) "कृपया ठीक $targetLen अंकको पिन हाल्नुहोस्।" else "Please enter an exact $targetLen-digit PIN."
-                        } else onChangePin(current, newPin) { ok ->
-                            if (ok) {
-                                onShowToast(s.pinUpdated)
-                                showChangePinDialog = false
-                            } else error = s.wrongPin
+                        when {
+                            current.length < 4 -> {
+                                error = if (s.isNepali) "हालको पिन हाल्नुहोस्।" else "Enter your current PIN."
+                            }
+                            newPin.length != targetLen -> {
+                                error = if (s.isNepali) "कृपया ठीक $targetLen अंकको पिन हाल्नुहोस्।" else "Please enter an exact $targetLen-digit PIN."
+                            }
+                            newPin != confirmNewPin -> {
+                                error = s.pinMismatch
+                            }
+                            newPin == current -> {
+                                error = if (s.isNepali) "नयाँ पिन हालको भन्दा फरक हुनुपर्छ।" else "New PIN must be different from current PIN."
+                            }
+                            else -> {
+                                busy = true
+                                onChangePin(current, newPin) { ok ->
+                                    busy = false
+                                    if (ok) {
+                                        onShowToast(s.pinUpdated)
+                                        showChangePinDialog = false
+                                    } else {
+                                        error = s.wrongPin
+                                    }
+                                }
+                            }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary)
-                ) { Text(s.savePin) }
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                    modifier = Modifier.testTag("change_pin_save_button")
+                ) { Text(if (busy) "..." else s.savePin) }
             },
-            dismissButton = { TextButton(onClick = { showChangePinDialog = false }) { Text(s.cancel) } }
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { showChangePinDialog = false }) { Text(s.cancel) }
+            }
+        )
+    }
+
+    if (showRecoveryUpdateDialog) {
+        var currentPin by remember { mutableStateOf("") }
+        var showPin by remember { mutableStateOf(false) }
+        var qIndex by remember { mutableIntStateOf(settings.recoveryQuestionIndex.coerceIn(0, s.recoveryQuestions.lastIndex)) }
+        var qExpanded by remember { mutableStateOf(false) }
+        var newAnswer by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { if (!busy) showRecoveryUpdateDialog = false },
+            containerColor = PureWhite,
+            title = {
+                Text(
+                    if (s.isNepali) "सुरक्षा प्रश्न अपडेट गर्नुहोस्" else "Update Recovery Question",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = currentPin,
+                        onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) { currentPin = it; error = null } },
+                        label = { Text(s.currentPin) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPin = !showPin }) {
+                                Icon(
+                                    imageVector = if (showPin) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showPin) s.hidePin else s.showPin
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("recovery_update_pin_input")
+                    )
+                    ExposedDropdownMenuBox(
+                        expanded = qExpanded,
+                        onExpandedChange = { qExpanded = !qExpanded }
+                    ) {
+                        OutlinedTextField(
+                            value = s.recoveryQuestions.getOrElse(qIndex) { s.recoveryQuestions.first() },
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text(s.recoveryQuestionLabel) },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = qExpanded) },
+                            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = qExpanded,
+                            onDismissRequest = { qExpanded = false }
+                        ) {
+                            s.recoveryQuestions.forEachIndexed { idx, q ->
+                                DropdownMenuItem(
+                                    text = { Text(q) },
+                                    onClick = { qIndex = idx; qExpanded = false }
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newAnswer,
+                        onValueChange = { newAnswer = it; error = null },
+                        label = { Text(s.recoveryAnswerLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("recovery_update_answer_input")
+                    )
+                    error?.let { Text(it, color = StatusExpired, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        when {
+                            currentPin.length < 4 -> {
+                                error = if (s.isNepali) "हालको पिन हाल्नुहोस्।" else "Enter your current PIN."
+                            }
+                            newAnswer.trim().length < 2 -> {
+                                error = if (s.isNepali) "कम्तिमा २ अक्षरको उत्तर हाल्नुहोस्।" else "Enter an answer of at least 2 characters."
+                            }
+                            else -> {
+                                busy = true
+                                onUpdateRecoveryQuestion(currentPin, qIndex, newAnswer.trim()) { ok ->
+                                    busy = false
+                                    if (ok) {
+                                        onShowToast(
+                                            if (s.isNepali) "सुरक्षा प्रश्न अपडेट भयो" else "Recovery question updated"
+                                        )
+                                        showRecoveryUpdateDialog = false
+                                    } else {
+                                        error = s.wrongPin
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                    modifier = Modifier.testTag("recovery_update_save_button")
+                ) { Text(if (busy) "..." else s.save) }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { showRecoveryUpdateDialog = false }) { Text(s.cancel) }
+            }
         )
     }
 
     if (showBackupDialog) {
         var password by remember { mutableStateOf("") }
+        var showPassword by remember { mutableStateOf(false) }
         var gmailInput by remember(settings.backupGmailAddress, settings.ownerContact) {
             val initial = settings.backupGmailAddress.ifBlank {
                 if (settings.ownerContact.contains("@")) settings.ownerContact.trim() else ""
             }
             mutableStateOf(initial)
         }
+        var backupError by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
 
         val dialogTitle = when (backupActionMode) {
@@ -843,7 +1369,12 @@ fun SettingsScreen(
         }
 
         AlertDialog(
-            onDismissRequest = { if (!busy) showBackupDialog = false },
+            onDismissRequest = {
+                if (!busy) {
+                    pendingSaveUri = null
+                    showBackupDialog = false
+                }
+            },
             containerColor = PureWhite,
             title = { Text(dialogTitle, fontWeight = FontWeight.Bold) },
             text = {
@@ -851,21 +1382,34 @@ fun SettingsScreen(
                     if (backupActionMode == BackupActionMode.SEND_GMAIL) {
                         OutlinedTextField(
                             value = gmailInput,
-                            onValueChange = { gmailInput = it },
+                            onValueChange = { gmailInput = it; backupError = null },
                             label = { Text(if (s.isNepali) "तपाईंको Gmail ठेगाना" else "Your Gmail Address") },
                             placeholder = { Text("name@gmail.com") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("backup_gmail_input")
                         )
                     }
                     OutlinedTextField(
                         value = password,
-                        onValueChange = { password = it },
+                        onValueChange = { password = it; backupError = null },
                         label = { Text(s.backupPassword) },
-                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showPassword) s.hidePin else s.showPin
+                                )
+                            }
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("backup_password_input")
                     )
+                    backupError?.let {
+                        Text(it, color = StatusExpired, style = MaterialTheme.typography.bodySmall)
+                    }
                     Text(
                         text = when (backupActionMode) {
                             BackupActionMode.SEND_GMAIL ->
@@ -885,8 +1429,20 @@ fun SettingsScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = password.length >= 6 && !busy,
+                    enabled = !busy,
                     onClick = {
+                        val cleanEmail = gmailInput.trim()
+                        if (backupActionMode == BackupActionMode.SEND_GMAIL &&
+                            cleanEmail.isNotBlank() &&
+                            !SETTINGS_EMAIL_REGEX.matches(cleanEmail)
+                        ) {
+                            backupError = if (s.isNepali) "कृपया सही Gmail ठेगाना हाल्नुहोस्।" else "Please enter a valid email address."
+                            return@Button
+                        }
+                        if (password.length < 6) {
+                            backupError = if (s.isNepali) "ब्याकअप पासवर्ड कम्तिमा ६ अक्षरको हुनुपर्छ।" else "Backup password must be at least 6 characters."
+                            return@Button
+                        }
                         busy = true
                         when (backupActionMode) {
                             BackupActionMode.SAVE_DRIVE_URI -> {
@@ -903,12 +1459,11 @@ fun SettingsScreen(
                                         pendingSaveUri = null
                                         showBackupDialog = false
                                     }.onFailure {
-                                        onShowToast(it.message ?: s.restoreFailed)
+                                        backupError = it.message ?: s.restoreFailed
                                     }
                                 }
                             }
                             BackupActionMode.SEND_GMAIL -> {
-                                val cleanEmail = gmailInput.trim()
                                 if (cleanEmail.isNotBlank()) onSaveBackupGmail(cleanEmail)
                                 onCreateBackup(password) { res ->
                                     busy = false
@@ -934,7 +1489,7 @@ fun SettingsScreen(
                                         )
                                         showBackupDialog = false
                                     }.onFailure {
-                                        onShowToast(it.message ?: s.restoreFailed)
+                                        backupError = it.message ?: s.restoreFailed
                                     }
                                 }
                             }
@@ -945,7 +1500,7 @@ fun SettingsScreen(
                                         onShowToast("${s.backupSuccess}: ${b.displayLocation} (${b.documentCount} docs)")
                                         showBackupDialog = false
                                     }.onFailure {
-                                        onShowToast(it.message ?: s.restoreFailed)
+                                        backupError = it.message ?: s.restoreFailed
                                     }
                                 }
                             }
@@ -969,32 +1524,48 @@ fun SettingsScreen(
 
     if (showRestoreDialog && pendingRestoreUri != null) {
         var password by remember { mutableStateOf("") }
+        var showPassword by remember { mutableStateOf(false) }
         var statusMsg by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { if (!busy) showRestoreDialog = false },
+            onDismissRequest = {
+                if (!busy) {
+                    pendingRestoreUri = null
+                    showRestoreDialog = false
+                }
+            },
             containerColor = PureWhite,
             title = { Text(s.restoreBackup, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = password,
-                        onValueChange = { password = it },
+                        onValueChange = { password = it; statusMsg = null },
                         label = { Text(s.backupPassword) },
-                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showPassword) s.hidePin else s.showPin
+                                )
+                            }
+                        },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("restore_password_input")
                     )
                     OutlinedButton(
                         enabled = password.length >= 6 && !busy,
                         onClick = {
+                            val targetUri = pendingRestoreUri ?: return@OutlinedButton
                             busy = true
-                            onVerifyBackup(pendingRestoreUri!!, password) { ok ->
+                            onVerifyBackup(targetUri, password) { ok ->
                                 busy = false
                                 statusMsg = if (ok) s.backupValid else s.restoreFailed
                             }
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("verify_backup_dialog_button")
                     ) {
                         Icon(Icons.Outlined.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -1007,21 +1578,43 @@ fun SettingsScreen(
                 Button(
                     enabled = password.length >= 6 && !busy,
                     onClick = {
+                        val targetUri = pendingRestoreUri ?: return@Button
                         busy = true
-                        onRestoreBackup(pendingRestoreUri!!, password) { res ->
+                        onRestoreBackup(targetUri, password) { res ->
                             busy = false
                             res.onSuccess {
                                 onShowToast("${s.restoreSuccess} (${it.memberCount} / ${it.documentCount})")
+                                pendingRestoreUri = null
                                 showRestoreDialog = false
-                            }.onFailure {
-                                statusMsg = s.restoreFailed
+                            }.onFailure { err ->
+                                statusMsg = err.message?.takeIf { msg -> msg.contains("Wrong backup password", ignoreCase = true) }
+                                    ?: s.restoreFailed
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary)
-                ) { Text(s.restoreBackup) }
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                    modifier = Modifier.testTag("confirm_restore_dialog_button")
+                ) { Text(if (busy) "..." else s.restoreBackup) }
             },
-            dismissButton = { TextButton(onClick = { showRestoreDialog = false }) { Text(s.cancel) } }
+            dismissButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        pendingRestoreUri = null
+                        showRestoreDialog = false
+                    }
+                ) { Text(s.cancel) }
+            }
+        )
+    }
+
+    if (showIntruderDialog) {
+        IntruderAlertsDialog(
+            alerts = intruderAlerts,
+            isNepali = s.isNepali,
+            onDeleteAlert = onDeleteIntruderAlert,
+            onClearAll = onClearAllIntruderAlerts,
+            onDismiss = { showIntruderDialog = false }
         )
     }
 }

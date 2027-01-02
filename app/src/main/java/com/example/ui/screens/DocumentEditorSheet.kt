@@ -242,11 +242,12 @@ fun DocumentEditorScreen(
             }
             if (matched != null) selectedMemberId = matched.id
         }
+        val isPassportCategory = selectedCategory?.key.equals("passport", ignoreCase = true)
         if ((issueAd.isNullOrBlank() && issueBs.isNullOrBlank()) || forceFillNonEmpty) {
             val iso = OfflineOcrEngine.normalizeDateIso(parsed.detectedIssueDate)
             if (iso != null) {
                 val yr = iso.substringBefore("-").toIntOrNull() ?: 0
-                if (yr >= 2040) {
+                if (yr >= 2050 && !isPassportCategory) {
                     val bs = BsDate.parseOrNull(iso)
                     if (bs != null) {
                         issueBs = bs.toIsoString()
@@ -265,7 +266,7 @@ fun DocumentEditorScreen(
             val iso = OfflineOcrEngine.normalizeDateIso(parsed.detectedExpiryDate)
             if (iso != null) {
                 val yr = iso.substringBefore("-").toIntOrNull() ?: 0
-                if (yr >= 2040) {
+                if (yr >= 2050 && !isPassportCategory) {
                     val bs = BsDate.parseOrNull(iso)
                     if (bs != null) {
                         expiryBs = bs.toIsoString()
@@ -280,19 +281,15 @@ fun DocumentEditorScreen(
                 }
             }
         }
-        // Gather extra parsed fields cleanly into one single-line note so nothing gets lost
-        val fullDisplayName = listOfNotNull(parsed.detectedName, parsed.detectedNameNe)
-            .distinct()
-            .joinToString(" / ")
-            .takeIf { it.isNotBlank() }
-        val extraParts = listOfNotNull(
-            fullDisplayName?.takeIf { selectedMemberId == null }?.let { "Name: $it" },
-            parsed.detectedDob?.let { "DOB: $it" },
-            parsed.detectedAddress?.let { "Addr: $it" }
-        )
-        val shouldReplaceNotes = notes.isBlank() || notes.equals("Name: XX", ignoreCase = true) || forceFillNonEmpty
-        if (shouldReplaceNotes && extraParts.isNotEmpty()) {
-            notes = extraParts.joinToString(" | ")
+        // Clean up legacy redundant auto-notes without overwriting manual user notes
+        val isAutoOrGarbageNote = notes.isBlank() ||
+            notes.equals("Name: XX", ignoreCase = true) ||
+            notes.equals("Name: XXX", ignoreCase = true) ||
+            notes.startsWith("DOB:")
+        if ((isAutoOrGarbageNote || forceFillNonEmpty) && !parsed.detectedPollingCenter.isNullOrBlank()) {
+            notes = "Polling Center: ${parsed.detectedPollingCenter}"
+        } else if (notes.equals("Name: XX", ignoreCase = true) || notes.equals("Name: XXX", ignoreCase = true)) {
+            notes = ""
         }
     }
 
@@ -315,7 +312,7 @@ fun DocumentEditorScreen(
                 categoryKey = catKey
             )
             ocrField = TextFieldValue(merged)
-            val parsed = OfflineOcrEngine.parseSmartFields(pendingOcrText)
+            val parsed = OfflineOcrEngine.parseSmartFields(merged, categoryKey = catKey)
             applyExtractedFields(parsed)
             if (name.isBlank() && cat != null) {
                 name = if (s.isNepali) cat.nameNe else cat.nameEn
@@ -381,7 +378,9 @@ fun DocumentEditorScreen(
         }
     }
 
-    val parsedFields = remember(ocrField.text) { OfflineOcrEngine.parseSmartFields(ocrField.text) }
+    val parsedFields = remember(ocrField.text, selectedCategory?.key) {
+        OfflineOcrEngine.parseSmartFields(ocrField.text, categoryKey = selectedCategory?.key.orEmpty())
+    }
     val oneLinePreview = remember(name, selectedMemberName, docNumber, issueBs, issueAd, expiryBs, expiryAd, authority, notes, sideSpec.hasExpiryDate) {
         listOfNotNull(
             name.trim().takeIf { it.isNotBlank() },
@@ -701,7 +700,7 @@ fun DocumentEditorScreen(
                                 onShowToast(s.ocrNoText)
                             } else {
                                 ocrField = TextFieldValue(workingOcr)
-                                applyExtractedFields(OfflineOcrEngine.parseSmartFields(workingOcr))
+                                applyExtractedFields(OfflineOcrEngine.parseSmartFields(workingOcr, categoryKey = catKey))
                                 if (name.isBlank()) {
                                     val cat = uniqueCategories.find { it.id == selectedCategoryId }
                                     if (cat != null) name = if (s.isNepali) cat.nameNe else cat.nameEn
@@ -761,7 +760,10 @@ fun DocumentEditorScreen(
             ) {
                 CopyActionChip(Icons.Outlined.AutoAwesome, if (s.isNepali) "स्वत: भर्नुहोस्" else "Auto-Fill") {
                     if (ocrField.text.isNotBlank()) {
-                        applyExtractedFields(OfflineOcrEngine.parseSmartFields(ocrField.text), forceFillNonEmpty = false)
+                        applyExtractedFields(
+                            OfflineOcrEngine.parseSmartFields(ocrField.text, categoryKey = selectedCategory?.key.orEmpty()),
+                            forceFillNonEmpty = false
+                        )
                         onShowToast(if (s.isNepali) "विवरण भरियो" else "Fields auto-filled")
                     }
                 }

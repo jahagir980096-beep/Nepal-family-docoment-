@@ -6,8 +6,9 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <include domain="database" path="." />
+    <include domain="file" path="datastore" />
+    <include domain="file" path="vault_images" />
+    <include domain="file" path="vault_pdfs" />
+    <exclude domain="file" path="auto_backups" />
 </full-backup-content>

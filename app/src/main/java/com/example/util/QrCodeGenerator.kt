@@ -4,11 +4,12 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
+import com.google.zxing.MultiFormatWriter
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 /**
- * Pure offline QR code generator powered by ZXing Core.
+ * Pure offline QR & 1D Zebra Barcode (Code-128) generator powered by ZXing Core.
  * Zero network calls required.
  */
 object QrCodeGenerator {
@@ -22,20 +23,68 @@ object QrCodeGenerator {
                 EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M
             )
             val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
-            val width = matrix.width
-            val height = matrix.height
-            val pixels = IntArray(width * height)
-            for (y in 0 until height) {
-                val offset = y * width
-                for (x in 0 until width) {
-                    pixels[offset + x] = if (matrix.get(x, y)) Color.BLACK else Color.WHITE
-                }
-            }
-            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
-                setPixels(pixels, 0, width, 0, 0, width, height)
-            }
+            renderMatrixToBitmap(matrix)
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * Converts Nepali digits (०-९) and Unicode dashes into printable ASCII suitable for Code-128 barcodes.
+     */
+    fun normalizeBarcodeContent(content: String): String {
+        if (content.isBlank()) return ""
+        val asciiDigits = NepaliCalendar.toAsciiDigits(content)
+            .replace('\u2013', '-')
+            .replace('\u2014', '-')
+            .replace('\u2212', '-')
+        val filtered = buildString(asciiDigits.length) {
+            for (ch in asciiDigits) {
+                if (ch.code in 0x20..0x7E) append(ch)
+            }
+        }
+        return filtered.replace(Regex("\\s+"), " ").trim()
+    }
+
+    /**
+     * Generates a scannable black-on-white 1D Code-128 zebra barcode bitmap for ID numbers.
+     */
+    fun generateBarcodeBitmap(
+        content: String,
+        widthPx: Int = 720,
+        heightPx: Int = 140
+    ): Bitmap? {
+        val normalized = normalizeBarcodeContent(content)
+        if (normalized.length < 2 || widthPx <= 0 || heightPx <= 0) return null
+        return try {
+            val hints = mapOf(
+                EncodeHintType.MARGIN to 4
+            )
+            val matrix = MultiFormatWriter().encode(
+                normalized,
+                BarcodeFormat.CODE_128,
+                widthPx,
+                heightPx,
+                hints
+            )
+            renderMatrixToBitmap(matrix)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun renderMatrixToBitmap(matrix: com.google.zxing.common.BitMatrix): Bitmap {
+        val width = matrix.width
+        val height = matrix.height
+        val pixels = IntArray(width * height)
+        for (y in 0 until height) {
+            val offset = y * width
+            for (x in 0 until width) {
+                pixels[offset + x] = if (matrix.get(x, y)) Color.BLACK else Color.WHITE
+            }
+        }
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, width, 0, 0, width, height)
         }
     }
 }

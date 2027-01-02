@@ -19,6 +19,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.local.SecurityPreferences
 import com.example.data.local.VaultDatabase
+import com.example.security.IntruderAlertManager
 import com.example.util.NepaliCalendar
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
@@ -82,6 +83,7 @@ class ReminderWorker(
         }
 
         suspend fun runChecks(context: Context, forceAllowToday: Boolean = false): Int {
+            runCatching { IntruderAlertManager.purgeExpired(context) }
             ensureChannels(context)
             val prefs = SecurityPreferences(context)
             val settings = prefs.settingsFlow.first()

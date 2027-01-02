@@ -97,12 +97,15 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.DocumentCategoryEntity
 import com.example.data.local.DocumentEntity
+import com.example.security.IntruderAlertManager
+import com.example.security.IntruderAlertRecord
 import com.example.ui.DashboardSummary
 import com.example.ui.DocFilterMode
 import com.example.ui.DocumentStatus
 import com.example.ui.components.BirthdayPill
 import com.example.ui.components.DocumentCategoryArtwork
 import com.example.ui.components.GlassCard
+import com.example.ui.components.IntruderAlertsDialog
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.CrimsonBright
@@ -122,6 +125,10 @@ import com.example.ui.theme.StatusValid
 import com.example.ui.theme.StatusValidBg
 import com.example.util.LocalAppStrings
 import com.example.util.NepaliCalendar
+
+private val HeroHeaderBrush = Brush.verticalGradient(
+    colors = listOf(CrimsonDeep, CrimsonPrimary, CrimsonBright)
+)
 
 /**
  * Nagarik App-inspired Dashboard redesigned in Nepal Crimson + White Liquid Glass branding.
@@ -146,6 +153,9 @@ fun DashboardScreen(
     onNavigateScanner: () -> Unit,
     onNavigateAddDoc: () -> Unit,
     onOpenDocument: (Long) -> Unit,
+    intruderAlerts: List<IntruderAlertRecord> = emptyList(),
+    onDeleteIntruderAlert: (String) -> Unit = {},
+    onClearAllIntruderAlerts: () -> Unit = {},
     contentPadding: PaddingValues
 ) {
     val s = LocalAppStrings.current
@@ -171,6 +181,7 @@ fun DashboardScreen(
     }
 
     var showNewCategoryDialog by remember { mutableStateOf(false) }
+    var showIntruderDialog by remember { mutableStateOf(false) }
 
     // Build grid items: unique categories + final "+ New" tile
     val gridRows = remember(categories) {
@@ -190,15 +201,11 @@ fun DashboardScreen(
         )
     ) {
         // Bold Crimson Header + Overlapping White Summary Card + Rounded-Top Sheet transition
-        item {
+        item(key = "hero_header", contentType = "hero_header") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(CrimsonDeep, CrimsonPrimary, CrimsonBright)
-                        )
-                    )
+                    .background(HeroHeaderBrush)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     // Header Content
@@ -328,6 +335,12 @@ fun DashboardScreen(
                                 onToggle = onLanguageChange
                             )
                         }
+
+                        Spacer(Modifier.height(8.dp))
+
+                        com.example.ui.components.OfflinePrivacyDisclaimerBanner(
+                            onDarkHeader = true
+                        )
                     }
 
                     // Overlapping White Hero Card spanning Crimson -> Rounded Pearl Sheet
@@ -499,6 +512,89 @@ fun DashboardScreen(
             }
         }
 
+        if (intruderAlerts.isNotEmpty()) {
+            val latest = intruderAlerts.first()
+            val photoFile = latest.photoPath?.let { java.io.File(it) }?.takeIf { it.exists() }
+            val remaining = IntruderAlertManager.formatRemainingTime(
+                expiresAtMillis = latest.expiresAtMillis,
+                nowMillis = System.currentTimeMillis(),
+                isNepali = isNepali
+            )
+            item {
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = StatusExpiredBg,
+                    border = BorderStroke(1.2.dp, StatusExpired.copy(alpha = 0.45f)),
+                    onClick = { showIntruderDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("dashboard_intruder_alert_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (photoFile != null) {
+                            AsyncImage(
+                                model = photoFile,
+                                contentDescription = if (isNepali) "घुसपैठ फोटो" else "Intruder selfie",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = StatusExpired.copy(alpha = 0.14f),
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = StatusExpired,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = if (isNepali) "गलत पिन प्रयास अलर्ट (${intruderAlerts.size})"
+                                else "Wrong PIN Intruder Alert (${intruderAlerts.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = StatusExpired,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (isNepali) "टाइप गरिएको गलत पिन: ${latest.attemptedPin} • $remaining"
+                                else "Wrong PIN typed: ${latest.attemptedPin} • $remaining",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2
+                            )
+                        }
+                        Surface(shape = RoundedCornerShape(10.dp), color = StatusExpired) {
+                            Text(
+                                text = if (isNepali) "हेर्नुहोस्" else "View",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PureWhite,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Quick Actions Row inside Pearl Sheet
         item {
             Spacer(Modifier.height(14.dp))
@@ -558,7 +654,8 @@ fun DashboardScreen(
                         CategoryGridEntry.AddNew -> "cat_add_new"
                     }
                 }
-            }
+            },
+            contentType = { "category_row" }
         ) { rowEntries ->
             Row(
                 modifier = Modifier
@@ -621,7 +718,11 @@ fun DashboardScreen(
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            items((summary.todayBirthdays + summary.upcomingBirthdays).take(4), key = { "bd_${it.member.id}" }) { bd ->
+            items(
+                items = (summary.todayBirthdays + summary.upcomingBirthdays).take(4),
+                key = { "bd_${it.member.id}" },
+                contentType = { "birthday_card" }
+            ) { bd ->
                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
                     GlassCard(
                         onClick = onNavigateFamily,
@@ -713,7 +814,11 @@ fun DashboardScreen(
                 }
             }
         } else {
-            items(summary.alertDocs.take(6), key = { "alert_${it.document.id}" }) { item ->
+            items(
+                items = summary.alertDocs.take(6),
+                key = { "alert_${it.document.id}" },
+                contentType = { "alert_card" }
+            ) { item ->
                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
                     GlassCard(
                         onClick = { onOpenDocument(item.document.id) },
@@ -819,6 +924,16 @@ fun DashboardScreen(
             dismissButton = {
                 TextButton(onClick = { showNewCategoryDialog = false }) { Text(s.cancel) }
             }
+        )
+    }
+
+    if (showIntruderDialog) {
+        IntruderAlertsDialog(
+            alerts = intruderAlerts,
+            isNepali = isNepali,
+            onDeleteAlert = onDeleteIntruderAlert,
+            onClearAll = onClearAllIntruderAlerts,
+            onDismiss = { showIntruderDialog = false }
         )
     }
 }
@@ -973,40 +1088,40 @@ private fun CategoryTile(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(modifier = Modifier.size(72.dp), contentAlignment = Alignment.Center) {
-            Surface(
-                modifier = Modifier.size(68.dp),
-                shape = RoundedCornerShape(18.dp),
-                color = bgTint.copy(alpha = 0.72f),
-                shadowElevation = if (isDashed) 0.dp else 2.dp,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (isDashed) CrimsonPrimary.copy(alpha = 0.35f) else tint.copy(alpha = 0.14f)
-                )
+            Box(
+                modifier = Modifier
+                    .size(68.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(bgTint.copy(alpha = 0.72f))
+                    .border(
+                        width = 1.dp,
+                        color = if (isDashed) CrimsonPrimary.copy(alpha = 0.35f) else tint.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(18.dp)
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    DocumentCategoryArtwork(
-                        categoryKey = categoryKey,
-                        modifier = Modifier.size(56.dp)
-                    )
-                }
+                DocumentCategoryArtwork(
+                    categoryKey = categoryKey,
+                    modifier = Modifier.size(56.dp)
+                )
             }
 
             if (count > 0) {
-                Surface(
-                    shape = CircleShape,
-                    color = CrimsonPrimary,
-                    border = BorderStroke(1.5.dp, PureWhite),
-                    shadowElevation = 2.dp,
+                Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .offset(x = 2.dp, y = (-2).dp)
+                        .clip(CircleShape)
+                        .background(CrimsonPrimary)
+                        .border(1.5.dp, PureWhite, CircleShape)
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = if (isNepali) NepaliCalendar.toNepaliDigits(count.toString()) else count.toString(),
                         color = PureWhite,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }

@@ -34,10 +34,12 @@ import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Visibility
@@ -60,9 +62,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -86,9 +90,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
 import com.example.R
+import com.example.security.BackupResult
+import com.example.security.BiometricCapabilities
 import com.example.security.BiometricHelper
+import com.example.security.BiometricStatus
+import com.example.security.DiscoveredBackup
+import com.example.security.IntruderAlertManager
+import com.example.security.RestoreResult
 import com.example.ui.UpdateCheckUiState
 import com.example.ui.components.GlassCard
 import com.example.ui.components.LanguageTogglePill
@@ -116,34 +130,66 @@ fun PinLockScreen(
     hasRecovery: Boolean,
     recoveryQuestionIndex: Int,
     githubRepoSlug: String,
+    backupGmailAddress: String = "",
+    discoveredBackups: List<DiscoveredBackup> = emptyList(),
     updateState: UpdateCheckUiState,
     downloadState: ApkDownloadState = ApkDownloadState.Idle,
+    onRefreshBackups: () -> Unit = {},
+    onRestoreFromLogin: (uri: Uri, password: String, onResult: (Result<RestoreResult>) -> Unit) -> Unit = { _, _, cb -> cb(Result.failure(IllegalStateException("Unavailable"))) },
+    onBackupFromLogin: (currentPin: String, backupPassword: String, destinationUri: Uri?, onResult: (Result<BackupResult>) -> Unit) -> Unit = { _, _, _, cb -> cb(Result.failure(IllegalStateException("Unavailable"))) },
     onCheckUpdates: (String) -> Unit,
     onDownloadUpdate: (url: String, versionTag: String) -> Unit = { _, _ -> },
     onOpenDownloadedUpdate: (downloadId: Long, fileName: String) -> Unit = { _, _ -> },
     onLanguageChange: (String) -> Unit,
-    onCreateAccount: (ownerName: String, ownerContact: String, pin: String, questionIndex: Int, answer: String) -> Unit,
+    onCreateAccount: (ownerName: String, ownerContact: String, pin: String, questionIndex: Int, answer: String, enableBiometric: Boolean) -> Unit,
+    isEnteringGuest: Boolean = false,
     onContinueAsGuest: () -> Unit,
     onVerifyPin: (pin: String, onResult: (Boolean) -> Unit) -> Unit,
     onBiometricSuccess: () -> Unit,
-    onRecoverPin: (answer: String, newPin: String, onResult: (Boolean) -> Unit) -> Unit
+    onRecoverPin: (answer: String, newPin: String, onResult: (Boolean) -> Unit) -> Unit,
+    onIntruderAttempt: (attemptedPin: String, attemptNumber: Int, lifecycleOwner: LifecycleOwner) -> Unit = { _, _, _ -> }
 ) {
     val s = LocalAppStrings.current
     val context = LocalContext.current
     val activity = context as? FragmentActivity
-    val biometricAvailable = remember { BiometricHelper.canAuthenticate(context) }
+    var biometricCaps by remember { mutableStateOf(BiometricHelper.getCapabilities(context)) }
+    val biometricAvailable = biometricCaps.isAvailable
+    var biometricErrorText by remember { mutableStateOf<String?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var showBackupRestoreDialog by remember { mutableStateOf(false) }
+    var preselectedBackup by remember { mutableStateOf<DiscoveredBackup?>(null) }
 
-    LaunchedEffect(isPinConfigured, biometricEnabled) {
+    val screenLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(screenLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                biometricCaps = BiometricHelper.getCapabilities(context)
+            }
+        }
+        screenLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { screenLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        onRefreshBackups()
+    }
+
+    LaunchedEffect(isPinConfigured, biometricEnabled, biometricAvailable) {
         if (isPinConfigured && biometricEnabled && biometricAvailable && activity != null) {
-            BiometricHelper.showPrompt(
-                activity = activity,
-                title = s.biometricPromptTitle,
-                subtitle = s.biometricPromptSubtitle,
-                negativeButtonText = s.cancel,
-                onSuccess = onBiometricSuccess,
-                onError = {}
-            )
+            delay(180L)
+            if (screenLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                !activity.isFinishing && !activity.isDestroyed
+            ) {
+                biometricErrorText = null
+                BiometricHelper.showPrompt(
+                    activity = activity,
+                    title = s.biometricPromptTitle,
+                    subtitle = s.biometricPromptSubtitle,
+                    negativeButtonText = if (s.isNepali) "पिन हाल्नुहोस्" else "Use PIN",
+                    onSuccess = onBiometricSuccess,
+                    onError = { err -> biometricErrorText = err }
+                )
+            }
         }
     }
 
@@ -156,51 +202,110 @@ fun PinLockScreen(
                 .padding(horizontal = 22.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar: Update button + EN/नेपाली switcher
+            // Top bar: Update + Backup/Restore + EN/नेपाली switcher
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = PureWhite.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.28f)),
-                    shadowElevation = 2.dp,
-                    onClick = { showUpdateDialog = true },
-                    modifier = Modifier.testTag("login_update_button")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = PureWhite.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.28f)),
+                        shadowElevation = 2.dp,
+                        onClick = { showUpdateDialog = true },
+                        modifier = Modifier.testTag("login_update_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.SystemUpdate,
-                            contentDescription = s.checkUpdates,
-                            tint = CrimsonPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = s.updateButtonShort,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = CrimsonPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (updateState is UpdateCheckUiState.Success && updateState.info.isUpdateAvailable) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(StatusExpired)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.SystemUpdate,
+                                contentDescription = s.checkUpdates,
+                                tint = CrimsonPrimary,
+                                modifier = Modifier.size(17.dp)
                             )
+                            Text(
+                                text = s.updateButtonShort,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CrimsonPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (updateState is UpdateCheckUiState.Success && updateState.info.isUpdateAvailable) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(StatusExpired)
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = PureWhite.copy(alpha = 0.92f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (discoveredBackups.isNotEmpty()) StatusValid.copy(alpha = 0.55f)
+                            else CrimsonPrimary.copy(alpha = 0.28f)
+                        ),
+                        shadowElevation = 2.dp,
+                        onClick = {
+                            preselectedBackup = discoveredBackups.firstOrNull()
+                            onRefreshBackups()
+                            showBackupRestoreDialog = true
+                        },
+                        modifier = Modifier.testTag("login_backup_restore_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Restore,
+                                contentDescription = if (s.isNepali) "ब्याकअप र रिस्टोर" else "Backup & Restore",
+                                tint = if (discoveredBackups.isNotEmpty()) StatusValid else CrimsonPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = if (isPinConfigured) {
+                                    if (s.isNepali) "ब्याकअप" else "Backup"
+                                } else {
+                                    if (s.isNepali) "रिस्टोर" else "Restore"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (discoveredBackups.isNotEmpty()) StatusValid else CrimsonPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (discoveredBackups.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(StatusValid)
+                                )
+                            }
                         }
                     }
                 }
                 LanguageTogglePill(isNepali = s.isNepali, onToggle = onLanguageChange)
             }
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(10.dp))
+
+            com.example.ui.components.OfflinePrivacyDisclaimerBanner(
+                onDarkHeader = false
+            )
+
+            Spacer(Modifier.height(14.dp))
 
             // Official Nepali Family Documents Logo
             Surface(
@@ -221,34 +326,56 @@ fun PinLockScreen(
             Spacer(Modifier.height(14.dp))
 
             if (!isPinConfigured) {
+                // Auto-detect & 1-tap Restore banner right above Create Account so reinstalling NEVER forces re-creating an account!
+                SetupAutoRestoreBanner(
+                    discoveredBackups = discoveredBackups,
+                    onQuickRestoreDetected = { backup ->
+                        preselectedBackup = backup
+                        showBackupRestoreDialog = true
+                    },
+                    onOpenRestoreDialog = {
+                        preselectedBackup = discoveredBackups.firstOrNull()
+                        showBackupRestoreDialog = true
+                    }
+                )
+                Spacer(Modifier.height(14.dp))
+
                 // FIRST-TIME STRAIGHTFORWARD FLOW: CREATE ACCOUNT + SET PIN (with Guest option)
                 CreateAccountForm(
+                    biometricCaps = biometricCaps,
+                    isEnteringGuest = isEnteringGuest,
+                    onOpenBiometricSetup = { BiometricHelper.openBiometricEnrollSettings(context) },
                     onCreateAccount = onCreateAccount,
                     onContinueAsGuest = onContinueAsGuest
                 )
             } else {
-                // RETURNING USER: WELCOME BACK + PIN UNLOCK
+                // RETURNING USER: WELCOME BACK + PIN + FINGERPRINT / FACE UNLOCK
                 UnlockVaultPanel(
                     pinLength = pinLength,
                     ownerName = ownerName,
                     biometricEnabled = biometricEnabled,
                     biometricAvailable = biometricAvailable && activity != null,
+                    biometricNotEnrolled = biometricCaps.status == BiometricStatus.NOT_ENROLLED,
+                    biometricError = biometricErrorText,
                     hasRecovery = hasRecovery,
                     recoveryQuestionIndex = recoveryQuestionIndex,
                     onVerifyPin = onVerifyPin,
                     onTriggerBiometric = {
+                        biometricErrorText = null
                         activity?.let { act ->
                             BiometricHelper.showPrompt(
                                 activity = act,
                                 title = s.biometricPromptTitle,
                                 subtitle = s.biometricPromptSubtitle,
-                                negativeButtonText = s.cancel,
+                                negativeButtonText = if (s.isNepali) "पिन हाल्नुहोस्" else "Use PIN",
                                 onSuccess = onBiometricSuccess,
-                                onError = {}
+                                onError = { err -> biometricErrorText = err }
                             )
                         }
                     },
-                    onRecoverPin = onRecoverPin
+                    onOpenBiometricSetup = { BiometricHelper.openBiometricEnrollSettings(context) },
+                    onRecoverPin = onRecoverPin,
+                    onIntruderAttempt = onIntruderAttempt
                 )
             }
         }
@@ -418,12 +545,27 @@ fun PinLockScreen(
             }
         )
     }
+
+    if (showBackupRestoreDialog) {
+        LoginBackupRestoreDialog(
+            isPinConfigured = isPinConfigured,
+            backupGmailAddress = backupGmailAddress,
+            discoveredBackups = discoveredBackups,
+            initialSelectedBackup = preselectedBackup,
+            onDismiss = { showBackupRestoreDialog = false },
+            onRestoreFromLogin = onRestoreFromLogin,
+            onBackupFromLogin = onBackupFromLogin
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CreateAccountForm(
-    onCreateAccount: (ownerName: String, ownerContact: String, pin: String, questionIndex: Int, answer: String) -> Unit,
+    biometricCaps: BiometricCapabilities,
+    isEnteringGuest: Boolean = false,
+    onOpenBiometricSetup: () -> Unit,
+    onCreateAccount: (ownerName: String, ownerContact: String, pin: String, questionIndex: Int, answer: String, enableBiometric: Boolean) -> Unit,
     onContinueAsGuest: () -> Unit
 ) {
     val s = LocalAppStrings.current
@@ -436,6 +578,7 @@ private fun CreateAccountForm(
     var selectedQIndex by remember { mutableIntStateOf(0) }
     var questionExpanded by remember { mutableStateOf(false) }
     var recoveryAnswer by remember { mutableStateOf("") }
+    var enableBiometric by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isCreating by remember { mutableStateOf(false) }
 
@@ -620,6 +763,73 @@ private fun CreateAccountForm(
                 modifier = Modifier.fillMaxWidth().testTag("recovery_answer_input")
             )
 
+            if (biometricCaps.isAvailable) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = CrimsonSoft.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.18f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Outlined.Face, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(20.dp))
+                            Column {
+                                Text(
+                                    text = s.biometricLock,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (s.isNepali) "पिनसँगै औँठाछाप र फेस लकबाट पनि खोल्नुहोस्"
+                                    else "Unlock alongside PIN with Fingerprint or Face",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = enableBiometric,
+                            onCheckedChange = { enableBiometric = it },
+                            modifier = Modifier.testTag("setup_biometric_switch")
+                        )
+                    }
+                }
+            } else if (biometricCaps.status == BiometricStatus.NOT_ENROLLED) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = CrimsonSoft.copy(alpha = 0.45f),
+                    onClick = onOpenBiometricSetup,
+                    modifier = Modifier.fillMaxWidth().testTag("setup_biometric_enroll_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Face, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = if (s.isNepali) "औँठाछाप / फेस लक फोन सेटिङमा थप्नुहोस्"
+                            else "Set up Fingerprint / Face Lock in Phone Settings",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CrimsonPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
             errorMessage?.let {
                 Text(
                     text = it,
@@ -646,7 +856,8 @@ private fun CreateAccountForm(
                                 contact.trim(),
                                 pin,
                                 selectedQIndex,
-                                recoveryAnswer.trim()
+                                recoveryAnswer.trim(),
+                                enableBiometric
                             )
                         }
                     }
@@ -677,6 +888,7 @@ private fun CreateAccountForm(
     Spacer(Modifier.height(14.dp))
 
     OutlinedButton(
+        enabled = !isEnteringGuest && !isCreating,
         onClick = onContinueAsGuest,
         modifier = Modifier
             .widthIn(max = 460.dp)
@@ -686,7 +898,15 @@ private fun CreateAccountForm(
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(1.2.dp, CrimsonPrimary.copy(alpha = 0.55f))
     ) {
-        Icon(Icons.Outlined.Person, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
+        if (isEnteringGuest) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = CrimsonPrimary
+            )
+        } else {
+            Icon(Icons.Outlined.Person, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
+        }
         Spacer(Modifier.width(8.dp))
         Text(
             text = s.continueAsGuest,
@@ -710,13 +930,18 @@ private fun UnlockVaultPanel(
     ownerName: String,
     biometricEnabled: Boolean,
     biometricAvailable: Boolean,
+    biometricNotEnrolled: Boolean = false,
+    biometricError: String? = null,
     hasRecovery: Boolean,
     recoveryQuestionIndex: Int,
     onVerifyPin: (pin: String, onResult: (Boolean) -> Unit) -> Unit,
     onTriggerBiometric: () -> Unit,
-    onRecoverPin: (answer: String, newPin: String, onResult: (Boolean) -> Unit) -> Unit
+    onOpenBiometricSetup: () -> Unit = {},
+    onRecoverPin: (answer: String, newPin: String, onResult: (Boolean) -> Unit) -> Unit,
+    onIntruderAttempt: (attemptedPin: String, attemptNumber: Int, lifecycleOwner: LifecycleOwner) -> Unit
 ) {
     val s = LocalAppStrings.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val hasExactLength = pinLength in 4..8
     val maxInputLength = if (hasExactLength) pinLength else 8
 
@@ -750,6 +975,9 @@ private fun UnlockVaultPanel(
             if (!ok) {
                 failedAttempts++
                 pinInput = ""
+                if (failedAttempts >= IntruderAlertManager.TRIGGER_ATTEMPT_THRESHOLD) {
+                    onIntruderAttempt(candidate, failedAttempts, lifecycleOwner)
+                }
                 if (failedAttempts >= 5) {
                     lockoutSeconds = 30
                     errorMessage = String.format(s.pinAttemptsLockout, lockoutSeconds)
@@ -831,13 +1059,17 @@ private fun UnlockVaultPanel(
             )
         }
     } else {
-        Text(
-            text = errorMessage ?: if (hasExactLength) {
+        val statusText = errorMessage
+            ?: biometricError?.takeIf { it.isNotBlank() }
+            ?: if (hasExactLength) {
                 if (s.isNepali) "$pinLength अंकको पिन सेट गरिएको छ" else "$pinLength-digit PIN enabled"
-            } else s.setPinLengthHint,
-            color = if (errorMessage != null) StatusExpired else MaterialTheme.colorScheme.onSurfaceVariant,
+            } else s.setPinLengthHint
+        val isErrorDisplay = errorMessage != null || !biometricError.isNullOrBlank()
+        Text(
+            text = statusText,
+            color = if (isErrorDisplay) StatusExpired else MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
-            fontWeight = if (errorMessage != null) FontWeight.SemiBold else FontWeight.Normal,
+            fontWeight = if (isErrorDisplay) FontWeight.SemiBold else FontWeight.Normal,
             textAlign = TextAlign.Center
         )
     }
@@ -931,8 +1163,48 @@ private fun UnlockVaultPanel(
         }
     }
 
+    if (biometricEnabled && biometricAvailable) {
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = onTriggerBiometric,
+            shape = RoundedCornerShape(50),
+            border = BorderStroke(1.2.dp, CrimsonPrimary.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("unlock_biometric_button")
+        ) {
+            Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(4.dp))
+            Icon(Icons.Outlined.Face, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = if (s.isNepali) "औँठाछाप वा फेस लकबाट खोल्नुहोस्" else "Unlock with Fingerprint or Face",
+                color = CrimsonPrimary,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    } else if (biometricEnabled && biometricNotEnrolled) {
+        Spacer(Modifier.height(10.dp))
+        TextButton(
+            onClick = onOpenBiometricSetup,
+            modifier = Modifier.testTag("unlock_enroll_biometric_button")
+        ) {
+            Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(4.dp))
+            Icon(Icons.Outlined.Face, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = if (s.isNepali) "औँठाछाप / फेस सेटअप गर्न यहाँ थिच्नुहोस्" else "Set up Fingerprint / Face in Settings",
+                color = CrimsonPrimary,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+
     if (hasRecovery) {
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
         TextButton(
             onClick = { showForgotDialog = true },
             modifier = Modifier.testTag("forgot_pin_button")

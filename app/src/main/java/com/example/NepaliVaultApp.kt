@@ -11,6 +11,7 @@ import com.example.data.local.VaultDatabase
 import com.example.data.repository.VaultRepository
 import com.example.notifications.ReminderWorker
 import com.example.security.BackupManager
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -18,7 +19,8 @@ import kotlinx.coroutines.launch
 
 class NepaliVaultApp : Application(), ImageLoaderFactory {
 
-    val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val backgroundExceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + backgroundExceptionHandler)
 
     val database: VaultDatabase by lazy { VaultDatabase.getInstance(this) }
     val repository: VaultRepository by lazy { VaultRepository(this, database) }
@@ -29,13 +31,10 @@ class NepaliVaultApp : Application(), ImageLoaderFactory {
         super.onCreate()
         // Run startup initialization off the main thread for fast, jank-free launch
         applicationScope.launch(Dispatchers.IO) {
-            ReminderWorker.ensureChannels(this@NepaliVaultApp)
-            try {
-                ReminderWorker.schedulePeriodicChecks(this@NepaliVaultApp)
-            } catch (_: IllegalStateException) {
-                // WorkManager may not be auto-initialized in Robolectric unit test environments
-            }
-            repository.ensureCategoriesSeeded()
+            runCatching { ReminderWorker.ensureChannels(this@NepaliVaultApp) }
+            runCatching { ReminderWorker.schedulePeriodicChecks(this@NepaliVaultApp) }
+            runCatching { repository.ensureCategoriesSeeded() }
+            runCatching { com.example.security.IntruderAlertManager.purgeExpired(this@NepaliVaultApp) }
         }
     }
 
@@ -52,8 +51,8 @@ class NepaliVaultApp : Application(), ImageLoaderFactory {
                     .maxSizeBytes(50L * 1024 * 1024)
                     .build()
             }
-            .bitmapConfig(Bitmap.Config.RGB_565)
-            .allowHardware(true)
+            .bitmapConfig(Bitmap.Config.ARGB_8888)
+            .allowHardware(false)
             .crossfade(false)
             .respectCacheHeaders(false)
             .build()

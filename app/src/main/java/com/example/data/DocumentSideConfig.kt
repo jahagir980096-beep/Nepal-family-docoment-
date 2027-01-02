@@ -21,7 +21,6 @@ object DocumentSideConfig {
 
     private val singleSidedKeys = setOf(
         "national_id",
-        "voter_id",
         "pan_card",
         "birth_cert",
         "visa",
@@ -54,6 +53,14 @@ object DocumentSideConfig {
         val expires = hasExpiryDate(categoryKey)
         return when (categoryKey) {
             "citizenship" -> DocumentSideSpec(
+                isDoubleSided = true,
+                hasExpiryDate = false,
+                frontLabelEn = "Front Side",
+                frontLabelNe = "अगाडि भाग (Front)",
+                backLabelEn = "Back Side",
+                backLabelNe = "पछाडि भाग (Back)"
+            )
+            "voter_id" -> DocumentSideSpec(
                 isDoubleSided = true,
                 hasExpiryDate = false,
                 frontLabelEn = "Front Side",

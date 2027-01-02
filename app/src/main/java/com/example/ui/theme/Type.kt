@@ -155,3 +155,14 @@ fun numberFamilyForContent(text: String): FontFamily {
     val hasDevanagari = text.any { it in '\u0900'..'\u097F' }
     return if (hasDevanagari) NotoSansDevanagariFamily else JetBrainsMonoFamily
 }
+
+fun isAsciiIdCode(text: String): Boolean {
+    val trimmed = text.trim()
+    if (trimmed.isBlank()) return false
+    val hasDevanagari = trimmed.any { it in '\u0900'..'\u097F' }
+    return !hasDevanagari && (trimmed.any { it.isDigit() } || (trimmed.length <= 16 && trimmed.all { it.isUpperCase() || it in "-/(). " }))
+}
+
+fun idValueFamilyForContent(text: String): FontFamily {
+    return if (isAsciiIdCode(text)) JetBrainsMonoFamily else textFamilyForContent(text)
+}

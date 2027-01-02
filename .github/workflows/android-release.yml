@@ -82,7 +82,9 @@ jobs:
               -PUPDATE_REPO_SLUG="$UPDATE_REPO_SLUG"
             APK_SRC="app/build/outputs/apk/release/app-release.apk"
           else
-            if [ ! -f "${{ github.workspace }}/debug.keystore" ]; then
+            if [ ! -f "${{ github.workspace }}/debug.keystore" ] && [ -f "${{ github.workspace }}/debug.keystore.base64" ]; then
+              base64 --decode "${{ github.workspace }}/debug.keystore.base64" > "${{ github.workspace }}/debug.keystore"
+            elif [ ! -f "${{ github.workspace }}/debug.keystore" ]; then
               keytool -genkeypair -noprompt \
                 -keystore "${{ github.workspace }}/debug.keystore" \
                 -storepass android \
