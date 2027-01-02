@@ -89,7 +89,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -151,7 +150,7 @@ fun PinLockScreen(
 ) {
     val s = LocalAppStrings.current
     val context = LocalContext.current
-    val activity = context as? FragmentActivity
+    val activity = remember(context) { BiometricHelper.findFragmentActivity(context) }
     var biometricCaps by remember { mutableStateOf(BiometricHelper.getCapabilities(context)) }
     val biometricAvailable = biometricCaps.isAvailable
     var biometricErrorText by remember { mutableStateOf<String?>(null) }

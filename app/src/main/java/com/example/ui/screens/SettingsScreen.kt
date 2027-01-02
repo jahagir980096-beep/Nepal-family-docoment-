@@ -89,7 +89,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -167,7 +166,7 @@ fun SettingsScreen(
 ) {
     val s = LocalAppStrings.current
     val context = LocalContext.current
-    val activity = context as? FragmentActivity
+    val activity = remember(context) { BiometricHelper.findFragmentActivity(context) }
     val lifecycleOwner = LocalLifecycleOwner.current
     var biometricCaps by remember { mutableStateOf(BiometricHelper.getCapabilities(context)) }
     val biometricAvailable = biometricCaps.isAvailable

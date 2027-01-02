@@ -249,4 +249,27 @@ class AppStartupCrashTest {
             waitForText("PA1492817")
         }
     }
+
+    @Test
+    fun `main activity extends AppCompatActivity and biometric helper unwraps ContextWrapper`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        runBlocking {
+            SecurityPreferences(context).clearAllPreferences()
+        }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForTag("offline_privacy_disclaimer_banner")
+            scenario.onActivity { activity ->
+                org.junit.Assert.assertTrue(
+                    "MainActivity must extend AppCompatActivity for BiometricPrompt compatibility",
+                    activity is androidx.appcompat.app.AppCompatActivity
+                )
+                val wrapped = android.content.ContextWrapper(android.content.ContextWrapper(activity))
+                org.junit.Assert.assertSame(
+                    activity,
+                    com.example.security.BiometricHelper.findFragmentActivity(wrapped)
+                )
+            }
+        }
+    }
 }

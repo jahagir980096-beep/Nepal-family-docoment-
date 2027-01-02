@@ -2,6 +2,7 @@ package com.example.security
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -10,6 +11,7 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 
 enum class BiometricStatus {
     AVAILABLE,
@@ -33,6 +35,15 @@ object BiometricHelper {
 
     private const val STRONG_AND_WEAK =
         BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
+
+    fun findFragmentActivity(context: Context): FragmentActivity? {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is FragmentActivity) return current
+            current = current.baseContext
+        }
+        return current as? FragmentActivity
+    }
 
     fun getCapabilities(context: Context): BiometricCapabilities {
         val pm = runCatching { context.packageManager }.getOrNull()
@@ -189,7 +200,11 @@ object BiometricHelper {
         onError: (String) -> Unit
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
-        if (runCatching { activity.supportFragmentManager.isStateSaved }.getOrDefault(false)) return
+        if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val fmUnavailable = runCatching {
+            activity.supportFragmentManager.isDestroyed || activity.supportFragmentManager.isStateSaved
+        }.getOrDefault(true)
+        if (fmUnavailable) return
         try {
             val caps = getCapabilities(activity)
             val authenticators = if (caps.isAvailable) caps.allowedAuthenticators else STRONG_AND_WEAK
@@ -215,10 +230,12 @@ object BiometricHelper {
                 }
             )
 
+            val safeTitle = title.ifBlank { "Unlock" }
+            val safeNegative = negativeButtonText.ifBlank { "Use PIN" }
             val info = BiometricPrompt.PromptInfo.Builder()
-                .setTitle(title)
+                .setTitle(safeTitle)
                 .setSubtitle(subtitle)
-                .setNegativeButtonText(negativeButtonText)
+                .setNegativeButtonText(safeNegative)
                 .setConfirmationRequired(false)
                 .setAllowedAuthenticators(authenticators)
                 .build()

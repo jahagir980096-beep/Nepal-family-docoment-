@@ -72,6 +72,9 @@ fun LiquidGlassBackdrop(
             .fillMaxSize()
             .background(PearlBackground)
             .drawWithCache {
+                if (size.width <= 0f || size.height <= 0f) {
+                    return@drawWithCache onDrawBehind {}
+                }
                 val bgBrush = Brush.verticalGradient(
                     colors = listOf(
                         Color(0xFFFFFFFF),
@@ -80,21 +83,21 @@ fun LiquidGlassBackdrop(
                     )
                 )
                 val topOrbCenter = Offset(size.width * 0.92f, size.height * 0.08f)
-                val topOrbRadius = size.width * 0.65f
+                val topOrbRadius = (size.width * 0.65f).coerceAtLeast(1f)
                 val topOrbBrush = Brush.radialGradient(
                     colors = listOf(Color(0x28D32F2F), Color.Transparent),
                     center = topOrbCenter,
                     radius = topOrbRadius
                 )
                 val botOrbCenter = Offset(size.width * 0.06f, size.height * 0.72f)
-                val botOrbRadius = size.width * 0.62f
+                val botOrbRadius = (size.width * 0.62f).coerceAtLeast(1f)
                 val botOrbBrush = Brush.radialGradient(
                     colors = listOf(Color(0x18B71C1C), Color.Transparent),
                     center = botOrbCenter,
                     radius = botOrbRadius
                 )
                 val lightOrbCenter = Offset(size.width * 0.3f, size.height * 0.2f)
-                val lightOrbRadius = size.width * 0.5f
+                val lightOrbRadius = (size.width * 0.5f).coerceAtLeast(1f)
                 val lightOrbBrush = Brush.radialGradient(
                     colors = listOf(Color(0xFFFFFFFF), Color.Transparent),
                     center = lightOrbCenter,

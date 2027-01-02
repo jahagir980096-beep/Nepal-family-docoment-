@@ -529,7 +529,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setIntruderSelfieEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferences.setIntruderSelfieEnabled(enabled) }
+        viewModelScope.launch { runCatching { preferences.setIntruderSelfieEnabled(enabled) } }
     }
 
     fun onWrongPinThresholdReached(
@@ -538,38 +538,44 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         lifecycleOwner: LifecycleOwner
     ) {
         app.applicationScope.launch {
-            val capturedFile = if (
-                settings.value.intruderSelfieEnabled &&
-                IntruderCameraHelper.hasCameraPermission(app)
-            ) {
-                val dest = IntruderAlertManager.newSelfieFile(app)
-                IntruderCameraHelper.captureFrontSelfieHeadless(app, lifecycleOwner, dest)
-            } else {
-                null
+            runCatching {
+                val capturedFile = if (
+                    settings.value.intruderSelfieEnabled &&
+                    IntruderCameraHelper.hasCameraPermission(app)
+                ) {
+                    val dest = IntruderAlertManager.newSelfieFile(app)
+                    IntruderCameraHelper.captureFrontSelfieHeadless(app, lifecycleOwner, dest)
+                } else {
+                    null
+                }
+                IntruderAlertManager.recordAttempt(
+                    context = app,
+                    attemptedPin = attemptedPin,
+                    attemptNumber = attemptNumber,
+                    photoPath = capturedFile?.absolutePath
+                )
+                _intruderAlerts.value = IntruderAlertManager.getActiveAlerts(app)
+                refreshStorageUsage()
             }
-            IntruderAlertManager.recordAttempt(
-                context = app,
-                attemptedPin = attemptedPin,
-                attemptNumber = attemptNumber,
-                photoPath = capturedFile?.absolutePath
-            )
-            _intruderAlerts.value = IntruderAlertManager.getActiveAlerts(app)
-            refreshStorageUsage()
         }
     }
 
     fun deleteIntruderAlert(alertId: String) {
         viewModelScope.launch {
-            _intruderAlerts.value = IntruderAlertManager.deleteAlert(app, alertId)
-            refreshStorageUsage()
+            runCatching {
+                _intruderAlerts.value = IntruderAlertManager.deleteAlert(app, alertId)
+                refreshStorageUsage()
+            }
         }
     }
 
     fun clearAllIntruderAlerts() {
         viewModelScope.launch {
-            IntruderAlertManager.clearAllAlerts(app)
-            _intruderAlerts.value = emptyList()
-            refreshStorageUsage()
+            runCatching {
+                IntruderAlertManager.clearAllAlerts(app)
+                _intruderAlerts.value = emptyList()
+                refreshStorageUsage()
+            }
         }
     }
 
@@ -786,7 +792,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setBackupGmailAddress(email: String) {
         viewModelScope.launch {
-            preferences.setBackupGmailAddress(email)
+            runCatching { preferences.setBackupGmailAddress(email) }
         }
     }
 
