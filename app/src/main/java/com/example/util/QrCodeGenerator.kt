@@ -15,16 +15,17 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 object QrCodeGenerator {
 
     fun generateBitmap(content: String, sizePx: Int = 640): Bitmap? {
-        if (content.isBlank()) return null
+        if (content.isBlank() || sizePx <= 0) return null
+        val safeContent = if (content.length > 1500) content.take(1500) else content
         return try {
             val hints = mapOf(
                 EncodeHintType.CHARACTER_SET to "UTF-8",
                 EncodeHintType.MARGIN to 1,
                 EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M
             )
-            val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+            val matrix = QRCodeWriter().encode(safeContent, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
             renderMatrixToBitmap(matrix)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -55,7 +56,7 @@ object QrCodeGenerator {
         heightPx: Int = 140
     ): Bitmap? {
         val normalized = normalizeBarcodeContent(content)
-        if (normalized.length < 2 || widthPx <= 0 || heightPx <= 0) return null
+        if (normalized.length < 2 || normalized.length > 80 || widthPx <= 0 || heightPx <= 0) return null
         return try {
             val hints = mapOf(
                 EncodeHintType.MARGIN to 4
@@ -68,7 +69,7 @@ object QrCodeGenerator {
                 hints
             )
             renderMatrixToBitmap(matrix)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }

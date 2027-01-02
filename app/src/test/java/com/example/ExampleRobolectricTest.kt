@@ -1105,4 +1105,47 @@ class ExampleRobolectricTest {
             assertFalse(vm.isUnlocked.value)
         }
     }
+
+    @Test
+    fun `four digit backup password creates and restores cleanly including nepali digit fallback`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, VaultDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = VaultRepository(context, db)
+            val prefs = SecurityPreferences(context)
+            prefs.clearAllPreferences()
+            val backupManager = BackupManager(context, repo, prefs)
+            repo.ensureCategoriesSeeded()
+
+            prefs.saveAccountAndPin(
+                ownerName = "Jahagir",
+                ownerContact = "9800000000",
+                pin = "1234",
+                recoveryQuestionIndex = 0,
+                recoveryAnswer = "Kathmandu"
+            )
+
+            // 4-digit password must work for creating encrypted backup
+            val backup = backupManager.createEncryptedBackup("1234")
+            val bytes = backup.file.readBytes()
+            backup.file.delete()
+
+            // Restore with exact 4-digit ASCII password
+            prefs.clearAllPreferences()
+            val resAscii = backupManager.restoreFromEncryptedBytes(bytes, "1234")
+            assertTrue(resAscii.accountRestored)
+            assertTrue(prefs.verifyPin("1234"))
+            assertEquals(4, prefs.settingsFlow.first().pinLength)
+
+            // Restore with Nepali numerals ("१२३४") and surrounding spaces must also succeed
+            prefs.clearAllPreferences()
+            val resNepali = backupManager.restoreFromEncryptedBytes(bytes, " १२३४ ")
+            assertTrue(resNepali.accountRestored)
+            assertTrue(prefs.verifyPin("1234"))
+        } finally {
+            db.close()
+        }
+    }
 }

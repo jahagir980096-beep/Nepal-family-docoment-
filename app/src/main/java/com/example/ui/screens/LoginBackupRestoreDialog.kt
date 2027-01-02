@@ -433,7 +433,7 @@ fun LoginBackupRestoreDialog(
                         value = restorePassword,
                         onValueChange = { restorePassword = it; restoreError = null },
                         label = { Text(if (s.isNepali) "ब्याकअप बनाउँदा राखेको पासवर्ड" else "Backup Password (set during backup)") },
-                        placeholder = { Text(if (s.isNepali) "कम्तिमा ६ अक्षरको पासवर्ड" else "Exact backup password") },
+                        placeholder = { Text(if (s.isNepali) "तपाईंको ब्याकअप पासवर्ड हाल्नुहोस्" else "Exact backup password") },
                         singleLine = true,
                         isError = restoreError != null,
                         visualTransformation = if (showRestorePw) VisualTransformation.None else PasswordVisualTransformation(),
@@ -490,7 +490,7 @@ fun LoginBackupRestoreDialog(
                     OutlinedTextField(
                         value = backupPassword,
                         onValueChange = { backupPassword = it; backupError = null },
-                        label = { Text(if (s.isNepali) "नयाँ ब्याकअप पासवर्ड (कम्तिमा ६ अक्षर) *" else "New Backup Password (min 6 chars) *") },
+                        label = { Text(if (s.isNepali) "नयाँ ब्याकअप पासवर्ड (कम्तिमा ४ अक्षर) *" else "New Backup Password (min 4 chars) *") },
                         singleLine = true,
                         visualTransformation = if (showBackupPw) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
@@ -518,7 +518,7 @@ fun LoginBackupRestoreDialog(
 
                     HorizontalDivider(color = CrimsonSoft)
 
-                    val passwordsMatch = backupPassword.length >= 6 && backupPassword == confirmBackupPassword
+                    val passwordsMatch = backupPassword.length >= 4 && backupPassword == confirmBackupPassword
                     val validInputs = currentPin.length >= 4 && passwordsMatch && !isBackingUp
 
                     Button(
@@ -614,7 +614,7 @@ fun LoginBackupRestoreDialog(
         confirmButton = {
             if (activeTab == 0) {
                 Button(
-                    enabled = selectedUri != null && restorePassword.length >= 6 && !isRestoring,
+                    enabled = selectedUri != null && restorePassword.isNotEmpty() && !isRestoring,
                     onClick = {
                         val targetUri = selectedUri ?: return@Button
                         isRestoring = true

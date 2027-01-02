@@ -169,11 +169,11 @@ fun DashboardScreen(
 
     DisposableEffect(view) {
         val window = (view.context as? Activity)?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val controller = runCatching { window?.let { WindowCompat.getInsetsController(it, view) } }.getOrNull()
         val prev = controller?.isAppearanceLightStatusBars ?: true
-        controller?.isAppearanceLightStatusBars = false
+        runCatching { controller?.isAppearanceLightStatusBars = false }
         onDispose {
-            controller?.isAppearanceLightStatusBars = prev
+            runCatching { controller?.isAppearanceLightStatusBars = prev }
         }
     }
 

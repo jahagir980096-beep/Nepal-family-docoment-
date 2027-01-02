@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -129,8 +128,6 @@ fun DocumentEditorScreen(
     val s = LocalAppStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-
-    BackHandler { onBack() }
 
     val matchingDraft = draft?.takeIf { it.editingDocId == existingDocument?.id }
 

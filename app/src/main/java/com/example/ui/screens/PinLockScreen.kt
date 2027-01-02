@@ -981,8 +981,7 @@ private fun UnlockVaultPanel(
 
     fun submitPin(candidate: String = pinInput) {
         if (lockoutSeconds > 0 || isVerifying) return
-        val minRequired = if (hasExactLength) pinLength else 4
-        if (candidate.length < minRequired) {
+        if (candidate.length < 4) {
             errorMessage = if (hasExactLength) {
                 if (s.isNepali) "कृपया $pinLength अंकको पिन हाल्नुहोस्।" else "Enter your $pinLength-digit PIN."
             } else s.pinTooShort
@@ -1160,7 +1159,7 @@ private fun UnlockVaultPanel(
                     onClick = { onDigitPressed("0") }
                 )
 
-                val canSubmit = if (hasExactLength) pinInput.length == pinLength else pinInput.length >= 4
+                val canSubmit = pinInput.length >= 4
                 Box(
                     modifier = Modifier
                         .weight(1f)
