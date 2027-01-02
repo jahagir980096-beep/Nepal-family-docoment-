@@ -2,11 +2,15 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,6 +82,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -89,7 +94,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -107,6 +111,8 @@ import com.example.ui.UpdateCheckUiState
 import com.example.ui.components.GlassCard
 import com.example.ui.components.LanguageTogglePill
 import com.example.ui.components.LiquidGlassBackdrop
+import com.example.ui.components.liquidGlassSheen
+import com.example.ui.components.liquidPressScale
 import com.example.ui.theme.CrimsonBright
 import com.example.ui.theme.CrimsonPrimary
 import com.example.ui.theme.CrimsonSoft
@@ -151,8 +157,18 @@ fun PinLockScreen(
 ) {
     val s = LocalAppStrings.current
     val context = LocalContext.current
-    val activity = context as? FragmentActivity
-    var biometricCaps by remember { mutableStateOf(BiometricHelper.getCapabilities(context)) }
+    val activity = remember(context) { BiometricHelper.findFragmentActivity(context) }
+    var biometricCaps by remember {
+        mutableStateOf(
+            BiometricCapabilities(
+                status = BiometricStatus.UNSUPPORTED,
+                hasFingerprint = false,
+                hasFace = false,
+                hasIris = false,
+                allowedAuthenticators = 0
+            )
+        )
+    }
     val biometricAvailable = biometricCaps.isAvailable
     var biometricErrorText by remember { mutableStateOf<String?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
@@ -172,6 +188,9 @@ fun PinLockScreen(
 
     LaunchedEffect(Unit) {
         onRefreshBackups()
+        biometricCaps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            BiometricHelper.getCapabilities(context)
+        }
     }
 
     LaunchedEffect(isPinConfigured, biometricEnabled, biometricAvailable) {
@@ -1020,7 +1039,7 @@ private fun UnlockVaultPanel(
 
     Spacer(Modifier.height(22.dp))
 
-    // Exact matching PIN dots (4, 6, or 8 slots — zero extra ghost dots!)
+    // Exact matching PIN dots (4, 6, or 8 slots — zero extra ghost dots!) with smooth spring scale pop
     val displayDotCount = if (hasExactLength) pinLength else maxOf(4, pinInput.length.coerceAtMost(8))
     val dotSpacing = if (displayDotCount >= 8) 9.dp else 13.dp
     Row(
@@ -1030,9 +1049,21 @@ private fun UnlockVaultPanel(
     ) {
         for (i in 0 until displayDotCount) {
             val filled = i < pinInput.length
+            val dotScale by animateFloatAsState(
+                targetValue = if (filled) 1.16f else 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = 750f
+                ),
+                label = "pinDotScale_$i"
+            )
             Box(
                 modifier = Modifier
-                    .size(if (displayDotCount >= 8) (if (filled) 15.dp else 13.dp) else (if (filled) 18.dp else 15.dp))
+                    .size(if (displayDotCount >= 8) 14.dp else 16.dp)
+                    .graphicsLayer {
+                        scaleX = dotScale
+                        scaleY = dotScale
+                    }
                     .clip(CircleShape)
                     .background(if (filled) CrimsonPrimary else CrimsonSoft)
                     .border(
@@ -1294,15 +1325,33 @@ private fun PinKeyButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val keyBorder = remember {
+        Brush.linearGradient(
+            colors = listOf(
+                PureWhite.copy(alpha = 0.96f),
+                GlassBorderSubtle.copy(alpha = 0.55f),
+                PureWhite.copy(alpha = 0.70f)
+            )
+        )
+    }
     Surface(
-        modifier = modifier.aspectRatio(1.15f),
+        modifier = modifier
+            .aspectRatio(1.15f)
+            .liquidPressScale(interactionSource, pressedScale = 0.92f),
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(20.dp),
-        color = PureWhite.copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, GlassBorderSubtle),
+        color = Color.Transparent,
+        border = BorderStroke(1.1.dp, keyBorder),
         shadowElevation = 2.dp,
         onClick = onClick
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .liquidGlassSheen(tint = PureWhite, cornerRadiusDp = 20.dp),
+            contentAlignment = Alignment.Center
+        ) {
             Text(
                 text = label,
                 fontSize = 24.sp,
@@ -1321,14 +1370,23 @@ private fun PinIconKeyButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
-        modifier = modifier.aspectRatio(1.15f),
+        modifier = modifier
+            .aspectRatio(1.15f)
+            .liquidPressScale(interactionSource, pressedScale = 0.92f),
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(20.dp),
-        color = CrimsonSoft.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, GlassBorderSubtle),
+        color = Color.Transparent,
+        border = BorderStroke(1.1.dp, PureWhite.copy(alpha = 0.82f)),
         onClick = onClick
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .liquidGlassSheen(tint = CrimsonSoft, cornerRadiusDp = 20.dp),
+            contentAlignment = Alignment.Center
+        ) {
             Icon(imageVector = icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(26.dp))
         }
     }

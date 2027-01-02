@@ -8,6 +8,7 @@
 <full-backup-content>
     <include domain="database" path="." />
     <include domain="file" path="datastore" />
+    <include domain="file" path="vault_docs" />
     <include domain="file" path="vault_images" />
     <include domain="file" path="vault_pdfs" />
     <exclude domain="file" path="auto_backups" />

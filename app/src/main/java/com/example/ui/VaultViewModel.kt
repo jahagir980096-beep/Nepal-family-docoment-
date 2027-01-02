@@ -130,7 +130,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _demoMembers
     ) { real, isDemo, demo -> if (isDemo) demo else real }
         .catch { emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000), emptyList())
 
     val documents: StateFlow<List<DocumentEntity>> = combine(
         repository.documentsFlow.catch { emit(emptyList()) },
@@ -138,11 +138,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _demoDocuments
     ) { real, isDemo, demo -> if (isDemo) demo else real }
         .catch { emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000), emptyList())
 
     val importantDates: StateFlow<List<ImportantDateEntity>> = repository.importantDatesFlow
         .catch { emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000), emptyList())
 
     // Lock / Session state
     private val _isUnlocked = MutableStateFlow(false)
@@ -185,6 +185,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     // Auto-discovered local .nvault backups for the Login / Setup screen
     private val _discoveredBackups = MutableStateFlow<List<DiscoveredBackup>>(emptyList())
     val discoveredBackups: StateFlow<List<DiscoveredBackup>> = _discoveredBackups.asStateFlow()
+    private var lastBackupScanMs: Long = 0L
 
     // Intruder wrong-PIN alerts (auto-purged strictly after 12 hours)
     private val _intruderAlerts = MutableStateFlow<List<IntruderAlertRecord>>(emptyList())
@@ -227,7 +228,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshDiscoveredBackups() {
+    fun refreshDiscoveredBackups(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastBackupScanMs < 3_000L) return
+        lastBackupScanMs = now
         viewModelScope.launch {
             runCatching { _discoveredBackups.value = backupManager.discoverLocalBackups() }
         }
@@ -262,7 +266,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.flowOn(Dispatchers.Default)
         .catch { emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000), emptyList())
 
     val filteredDocuments: StateFlow<List<DocumentWithStatus>> = combine(
         enrichedDocuments,
@@ -295,7 +299,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.flowOn(Dispatchers.Default)
         .catch { emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000), emptyList())
 
     val dashboardSummary: StateFlow<DashboardSummary> = combine(
         members,
@@ -335,7 +339,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         )
     }.flowOn(Dispatchers.Default)
         .catch { emit(DashboardSummary()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardSummary())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(30_000), DashboardSummary())
 
     // Toast helpers
     fun showToast(message: String) {
@@ -529,7 +533,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setIntruderSelfieEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferences.setIntruderSelfieEnabled(enabled) }
+        viewModelScope.launch { runCatching { preferences.setIntruderSelfieEnabled(enabled) } }
     }
 
     fun onWrongPinThresholdReached(
@@ -538,38 +542,44 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         lifecycleOwner: LifecycleOwner
     ) {
         app.applicationScope.launch {
-            val capturedFile = if (
-                settings.value.intruderSelfieEnabled &&
-                IntruderCameraHelper.hasCameraPermission(app)
-            ) {
-                val dest = IntruderAlertManager.newSelfieFile(app)
-                IntruderCameraHelper.captureFrontSelfieHeadless(app, lifecycleOwner, dest)
-            } else {
-                null
+            runCatching {
+                val capturedFile = if (
+                    settings.value.intruderSelfieEnabled &&
+                    IntruderCameraHelper.hasCameraPermission(app)
+                ) {
+                    val dest = IntruderAlertManager.newSelfieFile(app)
+                    IntruderCameraHelper.captureFrontSelfieHeadless(app, lifecycleOwner, dest)
+                } else {
+                    null
+                }
+                IntruderAlertManager.recordAttempt(
+                    context = app,
+                    attemptedPin = attemptedPin,
+                    attemptNumber = attemptNumber,
+                    photoPath = capturedFile?.absolutePath
+                )
+                _intruderAlerts.value = IntruderAlertManager.getActiveAlerts(app)
+                refreshStorageUsage()
             }
-            IntruderAlertManager.recordAttempt(
-                context = app,
-                attemptedPin = attemptedPin,
-                attemptNumber = attemptNumber,
-                photoPath = capturedFile?.absolutePath
-            )
-            _intruderAlerts.value = IntruderAlertManager.getActiveAlerts(app)
-            refreshStorageUsage()
         }
     }
 
     fun deleteIntruderAlert(alertId: String) {
         viewModelScope.launch {
-            _intruderAlerts.value = IntruderAlertManager.deleteAlert(app, alertId)
-            refreshStorageUsage()
+            runCatching {
+                _intruderAlerts.value = IntruderAlertManager.deleteAlert(app, alertId)
+                refreshStorageUsage()
+            }
         }
     }
 
     fun clearAllIntruderAlerts() {
         viewModelScope.launch {
-            IntruderAlertManager.clearAllAlerts(app)
-            _intruderAlerts.value = emptyList()
-            refreshStorageUsage()
+            runCatching {
+                IntruderAlertManager.clearAllAlerts(app)
+                _intruderAlerts.value = emptyList()
+                refreshStorageUsage()
+            }
         }
     }
 
@@ -754,7 +764,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val res = runCatching { backupManager.saveBackupToDownloads(password) }
             if (res.isSuccess) {
-                refreshDiscoveredBackups()
+                refreshDiscoveredBackups(force = true)
             }
             refreshStorageUsage()
             onResult(res)
@@ -777,7 +787,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val res = runCatching { backupManager.createEncryptedBackupToUri(uri, password) }
             if (res.isSuccess) {
-                refreshDiscoveredBackups()
+                refreshDiscoveredBackups(force = true)
             }
             refreshStorageUsage()
             onResult(res)
@@ -786,7 +796,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setBackupGmailAddress(email: String) {
         viewModelScope.launch {
-            preferences.setBackupGmailAddress(email)
+            runCatching { preferences.setBackupGmailAddress(email) }
         }
     }
 
@@ -805,7 +815,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 _demoMembers.value = emptyList()
                 _demoDocuments.value = emptyList()
                 _hasRecovery.value = preferences.hasRecoveryConfigured()
-                refreshDiscoveredBackups()
+                refreshDiscoveredBackups(force = true)
             }
             refreshStorageUsage()
             onResult(res)
@@ -902,7 +912,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (res.isSuccess) {
                 refreshStorageUsage()
-                refreshDiscoveredBackups()
+                refreshDiscoveredBackups(force = true)
             }
             onResult(res)
         }

@@ -1,11 +1,14 @@
 package com.example.ui.screens
 
 import android.app.Activity
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -108,6 +111,8 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.IntruderAlertsDialog
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.liquidGlassSheen
+import com.example.ui.components.liquidPressScale
 import com.example.ui.theme.CrimsonBright
 import com.example.ui.theme.CrimsonDeep
 import com.example.ui.theme.CrimsonMist
@@ -193,7 +198,7 @@ fun DashboardScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(PearlBackground),
+            .background(Color.Transparent),
         contentPadding = PaddingValues(
             start = contentPadding.calculateStartPadding(layoutDir),
             end = contentPadding.calculateEndPadding(layoutDir),
@@ -305,8 +310,8 @@ fun DashboardScreen(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(50),
-                                color = PureWhite.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.25f))
+                                color = PureWhite.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.34f))
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -343,32 +348,34 @@ fun DashboardScreen(
                         )
                     }
 
-                    // Overlapping White Hero Card spanning Crimson -> Rounded Pearl Sheet
+                    // Overlapping Liquid Glass Hero Card spanning Crimson -> Rounded Pearl Sheet
                     Box(modifier = Modifier.fillMaxWidth()) {
-                        // Bottom rounded-top pearl white sheet sits behind lower half of card
+                        // Bottom rounded-top pearl glass sheet sits behind lower half of card
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .matchParentSize()
                                 .padding(top = 74.dp)
                                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                                .background(PearlBackground)
+                                .background(PearlBackground.copy(alpha = 0.86f))
                         )
 
-                        // Floating White Summary Card (Nagarik hero banner style)
+                        // Floating Frosted Liquid Glass Summary Card
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 840.dp)
                                 .align(Alignment.Center)
                                 .padding(horizontal = 16.dp, vertical = 4.dp),
-                            shape = RoundedCornerShape(22.dp),
-                            color = PureWhite,
+                            shape = RoundedCornerShape(24.dp),
+                            color = Color.Transparent,
                             shadowElevation = 4.dp,
-                            border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.12f))
+                            border = BorderStroke(1.2.dp, PureWhite.copy(alpha = 0.88f))
                         ) {
                             Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                                modifier = Modifier
+                                    .liquidGlassSheen(tint = PureWhite, cornerRadiusDp = 24.dp)
+                                    .padding(horizontal = 14.dp, vertical = 14.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Row(
@@ -465,12 +472,12 @@ fun DashboardScreen(
 
         // Demo Mode Banner (only shown in Guest preview)
         if (isGuestDemoMode) {
-            item {
+            item(key = "guest_demo_banner", contentType = "banner") {
                 Spacer(Modifier.height(12.dp))
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = StatusExpiringBg,
-                    border = BorderStroke(1.dp, StatusExpiring.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(16.dp),
+                    color = StatusExpiringBg.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, StatusExpiring.copy(alpha = 0.42f)),
                     onClick = onLockNow,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -514,13 +521,17 @@ fun DashboardScreen(
 
         if (intruderAlerts.isNotEmpty()) {
             val latest = intruderAlerts.first()
-            val photoFile = latest.photoPath?.let { java.io.File(it) }?.takeIf { it.exists() }
-            val remaining = IntruderAlertManager.formatRemainingTime(
-                expiresAtMillis = latest.expiresAtMillis,
-                nowMillis = System.currentTimeMillis(),
-                isNepali = isNepali
-            )
-            item {
+            item(key = "intruder_alert_${latest.id}", contentType = "banner") {
+                val photoFile = remember(latest.photoPath) {
+                    latest.photoPath?.let { java.io.File(it) }?.takeIf { it.exists() }
+                }
+                val remaining = remember(latest.expiresAtMillis, isNepali) {
+                    IntruderAlertManager.formatRemainingTime(
+                        expiresAtMillis = latest.expiresAtMillis,
+                        nowMillis = System.currentTimeMillis(),
+                        isNepali = isNepali
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -948,10 +959,30 @@ private fun CompactWhiteLanguagePill(
     isNepali: Boolean,
     onToggle: (String) -> Unit
 ) {
+    val enBg by animateColorAsState(
+        targetValue = if (!isNepali) PureWhite else Color.Transparent,
+        animationSpec = spring(stiffness = 650f),
+        label = "dashEnBg"
+    )
+    val enFg by animateColorAsState(
+        targetValue = if (!isNepali) CrimsonPrimary else PureWhite,
+        animationSpec = spring(stiffness = 650f),
+        label = "dashEnFg"
+    )
+    val neBg by animateColorAsState(
+        targetValue = if (isNepali) PureWhite else Color.Transparent,
+        animationSpec = spring(stiffness = 650f),
+        label = "dashNeBg"
+    )
+    val neFg by animateColorAsState(
+        targetValue = if (isNepali) CrimsonPrimary else PureWhite,
+        animationSpec = spring(stiffness = 650f),
+        label = "dashNeFg"
+    )
     Surface(
         shape = RoundedCornerShape(50),
         color = PureWhite.copy(alpha = 0.22f),
-        border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.35f))
+        border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.38f))
     ) {
         Row(
             modifier = Modifier.padding(2.dp),
@@ -961,7 +992,7 @@ private fun CompactWhiteLanguagePill(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(50))
-                    .background(if (!isNepali) PureWhite else Color.Transparent)
+                    .background(enBg)
                     .clickable { onToggle("en") }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center
@@ -970,14 +1001,14 @@ private fun CompactWhiteLanguagePill(
                     text = "EN",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = if (!isNepali) CrimsonPrimary else PureWhite
+                    color = enFg
                 )
             }
             Box(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(50))
-                    .background(if (isNepali) PureWhite else Color.Transparent)
+                    .background(neBg)
                     .clickable { onToggle("ne") }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center
@@ -986,7 +1017,7 @@ private fun CompactWhiteLanguagePill(
                     text = "ने",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = if (isNepali) CrimsonPrimary else PureWhite
+                    color = neFg
                 )
             }
         }
@@ -1002,10 +1033,12 @@ private fun HeroStatItem(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
+            .liquidPressScale(interactionSource, pressedScale = 0.94f)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(vertical = 8.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1034,16 +1067,29 @@ private fun CompactQuickChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val chipBorder = remember(accent) {
+        Brush.linearGradient(
+            colors = listOf(
+                PureWhite.copy(alpha = 0.94f),
+                accent.copy(alpha = 0.24f),
+                PureWhite.copy(alpha = 0.72f)
+            )
+        )
+    }
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = PureWhite,
+        modifier = modifier.liquidPressScale(interactionSource, pressedScale = 0.95f),
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(18.dp),
+        color = Color.Transparent,
         shadowElevation = 2.dp,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.16f)),
+        border = BorderStroke(1.1.dp, chipBorder),
         onClick = onClick
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+            modifier = Modifier
+                .liquidGlassSheen(tint = PureWhite, cornerRadiusDp = 18.dp)
+                .padding(vertical = 10.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
@@ -1080,10 +1126,21 @@ private fun CategoryTile(
     isDashed: Boolean = false,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val tileBorder = remember(tint, isDashed) {
+        Brush.linearGradient(
+            colors = listOf(
+                PureWhite.copy(alpha = 0.95f),
+                if (isDashed) CrimsonPrimary.copy(alpha = 0.42f) else tint.copy(alpha = 0.24f),
+                PureWhite.copy(alpha = 0.65f)
+            )
+        )
+    }
     Column(
         modifier = modifier
+            .liquidPressScale(interactionSource, pressedScale = 0.94f)
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(vertical = 6.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1092,10 +1149,10 @@ private fun CategoryTile(
                 modifier = Modifier
                     .size(68.dp)
                     .clip(RoundedCornerShape(18.dp))
-                    .background(bgTint.copy(alpha = 0.72f))
+                    .liquidGlassSheen(tint = bgTint, cornerRadiusDp = 18.dp)
                     .border(
-                        width = 1.dp,
-                        color = if (isDashed) CrimsonPrimary.copy(alpha = 0.35f) else tint.copy(alpha = 0.16f),
+                        width = 1.1.dp,
+                        brush = tileBorder,
                         shape = RoundedCornerShape(18.dp)
                     ),
                 contentAlignment = Alignment.Center
