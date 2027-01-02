@@ -11,5 +11,5 @@
     <include domain="file" path="vault_docs" />
     <include domain="file" path="vault_images" />
     <include domain="file" path="vault_pdfs" />
-    <exclude domain="file" path="auto_backups" />
+    <!-- Only explicitly included paths are backed up, so file/auto_backups is excluded by default -->
 </full-backup-content>
