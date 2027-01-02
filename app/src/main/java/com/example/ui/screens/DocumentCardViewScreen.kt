@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import android.app.Activity
 import android.graphics.Bitmap
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -138,14 +137,14 @@ fun DocumentCardViewScreen(
         if (isBank) NepalBanks.findByKeyOrName(bankMeta?.bankKey, doc.name) else null
     }
 
-    BackHandler { onBack() }
-
     var showShareDialog by remember { mutableStateOf(false) }
     var zoomedImage by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val parsedOcrMeta = remember(doc.ocrText, item.categoryKey) {
         if (doc.ocrText.isNotBlank()) {
-            com.example.scanner.OfflineOcrEngine.parseSmartFields(doc.ocrText, categoryKey = item.categoryKey)
+            runCatching {
+                com.example.scanner.OfflineOcrEngine.parseSmartFields(doc.ocrText, categoryKey = item.categoryKey)
+            }.getOrElse { com.example.scanner.ExtractedFields(doc.ocrText) }
         } else {
             com.example.scanner.ExtractedFields("")
         }
@@ -154,45 +153,49 @@ fun DocumentCardViewScreen(
         doc.documentNumber.ifBlank { parsedOcrMeta.documentNumber.orEmpty() }.trim()
     }
     val barcodeCode = remember(primaryIdNumber) {
-        QrCodeGenerator.normalizeBarcodeContent(primaryIdNumber)
+        runCatching { QrCodeGenerator.normalizeBarcodeContent(primaryIdNumber) }.getOrDefault("")
     }
     val barcodeBitmap by produceState<Bitmap?>(initialValue = null, key1 = barcodeCode, key2 = isBank) {
         value = if (isBank || barcodeCode.length < 2) {
             null
         } else {
             withContext(Dispatchers.Default) {
-                QrCodeGenerator.generateBarcodeBitmap(barcodeCode, widthPx = 760, heightPx = 136)
+                runCatching {
+                    QrCodeGenerator.generateBarcodeBitmap(barcodeCode, widthPx = 760, heightPx = 136)
+                }.getOrNull()
             }
         }
     }
 
     val qrPayload = remember(doc, item.memberName, item.categoryNameEn, item.categoryKey, sideSpec.hasExpiryDate, isBank, s.isNepali) {
-        if (isBank) {
-            BankAccountCodec.formatShareText(doc, item.memberName, isNepali = false)
-        } else {
-            com.example.scanner.OfflineOcrEngine.formatDocumentShareText(
-                docName = doc.name,
-                categoryName = item.categoryNameEn,
-                categoryKey = item.categoryKey,
-                holderName = item.memberName,
-                docNumber = doc.documentNumber,
-                issueDateAdIso = doc.issueDateAdIso,
-                issueDateBsIso = doc.issueDateBsIso,
-                expiryDateAdIso = doc.expiryDateAdIso,
-                expiryDateBsIso = doc.expiryDateBsIso,
-                issuingAuthority = doc.issuingAuthority,
-                notes = doc.notes,
-                ocrText = doc.ocrText,
-                hasExpiryDate = sideSpec.hasExpiryDate,
-                isNepali = false,
-                includeRawOcr = false
-            )
-        }
+        runCatching {
+            if (isBank) {
+                BankAccountCodec.formatShareText(doc, item.memberName, isNepali = false)
+            } else {
+                com.example.scanner.OfflineOcrEngine.formatDocumentShareText(
+                    docName = doc.name,
+                    categoryName = item.categoryNameEn,
+                    categoryKey = item.categoryKey,
+                    holderName = item.memberName,
+                    docNumber = doc.documentNumber,
+                    issueDateAdIso = doc.issueDateAdIso,
+                    issueDateBsIso = doc.issueDateBsIso,
+                    expiryDateAdIso = doc.expiryDateAdIso,
+                    expiryDateBsIso = doc.expiryDateBsIso,
+                    issuingAuthority = doc.issuingAuthority,
+                    notes = doc.notes,
+                    ocrText = doc.ocrText,
+                    hasExpiryDate = sideSpec.hasExpiryDate,
+                    isNepali = false,
+                    includeRawOcr = false
+                )
+            }
+        }.getOrElse { doc.name.ifBlank { item.categoryNameEn } }
     }
 
     val qrBitmap by produceState<Bitmap?>(initialValue = null, key1 = qrPayload) {
         value = withContext(Dispatchers.Default) {
-            QrCodeGenerator.generateBitmap(qrPayload, sizePx = 512)
+            runCatching { QrCodeGenerator.generateBitmap(qrPayload, sizePx = 512) }.getOrNull()
         }
     }
 
@@ -200,14 +203,14 @@ fun DocumentCardViewScreen(
     val view = LocalView.current
     DisposableEffect(view) {
         val window = (view.context as? Activity)?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val controller = runCatching { window?.let { WindowCompat.getInsetsController(it, view) } }.getOrNull()
         val prev = controller?.isAppearanceLightStatusBars ?: true
-        controller?.isAppearanceLightStatusBars = false
-        onDispose { controller?.isAppearanceLightStatusBars = prev }
+        runCatching { controller?.isAppearanceLightStatusBars = false }
+        onDispose { runCatching { controller?.isAppearanceLightStatusBars = prev } }
     }
 
     val bankShareText = remember(doc, item.memberName, s.isNepali, isBank) {
-        if (isBank) BankAccountCodec.formatShareText(doc, item.memberName, s.isNepali) else ""
+        if (isBank) runCatching { BankAccountCodec.formatShareText(doc, item.memberName, s.isNepali) }.getOrDefault(doc.name) else ""
     }
 
     Column(
@@ -738,7 +741,11 @@ fun DocumentCardViewScreen(
                         val isVoterId = item.categoryKey.equals("voter_id", ignoreCase = true)
                         val isPassport = item.categoryKey.equals("passport", ignoreCase = true)
                         val sections = remember(doc.ocrText) {
-                            com.example.scanner.OfflineOcrEngine.parseSideOcrSections(doc.ocrText)
+                            runCatching {
+                                com.example.scanner.OfflineOcrEngine.parseSideOcrSections(doc.ocrText)
+                            }.getOrElse {
+                                com.example.scanner.SideOcrSections(frontText = doc.ocrText, backText = "", hasLabeledSections = false)
+                            }
                         }
                         val fallbackCtx = remember(doc, item.memberName, parsedOcrMeta) {
                             com.example.scanner.CitizenshipFallbackContext(
@@ -766,12 +773,14 @@ fun DocumentCardViewScreen(
                         if (sections.hasLabeledSections) {
                             if (sections.frontText.isNotBlank()) {
                                 val displayFront = remember(sections.frontText, item.categoryKey, fallbackCtx) {
-                                    com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
-                                        sections.frontText,
-                                        item.categoryKey,
-                                        isBackSide = false,
-                                        fallback = fallbackCtx
-                                    )
+                                    runCatching {
+                                        com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
+                                            sections.frontText,
+                                            item.categoryKey,
+                                            isBackSide = false,
+                                            fallback = fallbackCtx
+                                        )
+                                    }.getOrDefault(sections.frontText)
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -804,12 +813,14 @@ fun DocumentCardViewScreen(
                             }
                             if (sections.backText.isNotBlank()) {
                                 val displayBack = remember(sections.backText, item.categoryKey, fallbackCtx) {
-                                    com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
-                                        sections.backText,
-                                        item.categoryKey,
-                                        isBackSide = true,
-                                        fallback = fallbackCtx
-                                    )
+                                    runCatching {
+                                        com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
+                                            sections.backText,
+                                            item.categoryKey,
+                                            isBackSide = true,
+                                            fallback = fallbackCtx
+                                        )
+                                    }.getOrDefault(sections.backText)
                                 }
                                 Spacer(Modifier.height(10.dp))
                                 Row(
@@ -843,12 +854,14 @@ fun DocumentCardViewScreen(
                             }
                         } else {
                             val displaySingle = remember(doc.ocrText, item.categoryKey, fallbackCtx) {
-                                com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
-                                    doc.ocrText,
-                                    item.categoryKey,
-                                    isBackSide = false,
-                                    fallback = fallbackCtx
-                                )
+                                runCatching {
+                                    com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
+                                        doc.ocrText,
+                                        item.categoryKey,
+                                        isBackSide = false,
+                                        fallback = fallbackCtx
+                                    )
+                                }.getOrDefault(doc.ocrText)
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1043,7 +1056,9 @@ private fun DocumentSideCard(
     val context = LocalContext.current
     val doc = item.document
     val imageFile = remember(imagePath) {
-        imagePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+        runCatching {
+            imagePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+        }.getOrNull()
     }
     val hasImage = imageFile != null
 
@@ -1096,7 +1111,8 @@ private fun DocumentSideCard(
             val docImageReq = remember(imageFile.path) {
                 ImageRequest.Builder(context)
                     .data(imageFile)
-                    .size(1600)
+                    .size(1200)
+                    .precision(coil.size.Precision.INEXACT)
                     .crossfade(false)
                     .build()
             }
@@ -1335,7 +1351,8 @@ private fun FullScreenDocumentZoomDialog(
     val hdRequest = remember(imagePath) {
         ImageRequest.Builder(context)
             .data(File(imagePath))
-            .size(2048)
+            .size(1600)
+            .precision(coil.size.Precision.INEXACT)
             .crossfade(false)
             .build()
     }

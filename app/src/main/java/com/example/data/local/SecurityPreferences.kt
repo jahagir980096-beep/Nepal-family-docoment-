@@ -184,8 +184,8 @@ class SecurityPreferences(context: Context) {
         val ok = withContext(Dispatchers.Default) {
             CryptoVault.verifySecret(pin, salt, hash)
         }
-        // Backfill pinLength for legacy accounts that didn't store it yet
-        if (ok && (prefs[Keys.PIN_LENGTH] ?: 0) == 0) {
+        // Backfill or heal pinLength if missing or out of sync (e.g. after legacy backup restore)
+        if (ok && (prefs[Keys.PIN_LENGTH] ?: 0) != pin.length) {
             runCatching { appContext.vaultDataStore.edit { it[Keys.PIN_LENGTH] = pin.length } }
         }
         return ok

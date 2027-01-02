@@ -98,10 +98,10 @@ fun Modifier.liquidGlassSheen(
     tint: Color = PureWhite,
     cornerRadiusDp: Dp = 24.dp
 ): Modifier = this.drawWithCache {
-    if (size.width <= 0f || size.height <= 0f) {
+    if (!size.width.isFinite() || !size.height.isFinite() || size.width < 2f || size.height < 2f) {
         return@drawWithCache onDrawBehind {}
     }
-    val radiusPx = cornerRadiusDp.toPx()
+    val radiusPx = cornerRadiusDp.toPx().coerceIn(0f, minOf(size.width, size.height) * 0.5f)
     val corner = CornerRadius(radiusPx, radiusPx)
     val surfaceGrad = Brush.verticalGradient(
         0.0f to tint.copy(alpha = 0.92f),
@@ -119,15 +119,19 @@ fun Modifier.liquidGlassSheen(
         0.78f to PureWhite.copy(alpha = 0.95f),
         1.0f to Color.Transparent
     )
+    val lineStartX = radiusPx * 0.45f
+    val lineEndX = size.width - radiusPx * 0.45f
     onDrawBehind {
         drawRoundRect(brush = surfaceGrad, cornerRadius = corner)
         drawRoundRect(brush = specularHighlight, cornerRadius = corner)
-        drawLine(
-            brush = topEdgeLine,
-            start = Offset(radiusPx * 0.45f, 1f),
-            end = Offset((size.width - radiusPx * 0.45f).coerceAtLeast(radiusPx * 0.45f), 1f),
-            strokeWidth = 2f
-        )
+        if (lineEndX > lineStartX + 1f) {
+            drawLine(
+                brush = topEdgeLine,
+                start = Offset(lineStartX, 1f),
+                end = Offset(lineEndX, 1f),
+                strokeWidth = 2f
+            )
+        }
     }
 }
 

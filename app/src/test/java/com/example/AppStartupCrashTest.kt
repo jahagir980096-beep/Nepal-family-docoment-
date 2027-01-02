@@ -272,4 +272,44 @@ class AppStartupCrashTest {
             }
         }
     }
+
+    @Test
+    fun `opening citizenship category and card then pressing back returns to list and home without finishing`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        runBlocking {
+            SecurityPreferences(context).clearAllPreferences()
+        }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForTag("continue_as_guest_button")
+            composeRule.onNodeWithTag("continue_as_guest_button")
+                .performScrollTo()
+                .performClick()
+
+            waitForTag("guest_demo_banner")
+
+            composeRule.onNode(hasScrollAction())
+                .performScrollToNode(hasTestTag("category_tile_citizenship"))
+            composeRule.onNodeWithTag("category_tile_citizenship").performClick()
+            waitForText("27-01-74-09821")
+
+            composeRule.onNodeWithText("27-01-74-09821").performClick()
+            waitForTag("id_zebra_barcode_card")
+            waitForTag("bottom_document_qr_card")
+
+            // Back from Citizenship Card -> Citizenship Category List (activity must stay alive!)
+            scenario.onActivity { activity ->
+                activity.onBackPressedDispatcher.onBackPressed()
+                org.junit.Assert.assertFalse("Back from Citizenship card must not finish activity", activity.isFinishing)
+            }
+            waitForText("27-01-74-09821")
+
+            // Back from Citizenship Category List -> Home Dashboard (activity must stay alive!)
+            scenario.onActivity { activity ->
+                activity.onBackPressedDispatcher.onBackPressed()
+                org.junit.Assert.assertFalse("Back from Citizenship list must not finish activity", activity.isFinishing)
+            }
+            waitForTag("guest_demo_banner")
+        }
+    }
 }

@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import android.app.Activity
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -115,14 +114,12 @@ fun BankAccountEditorScreen(
     val layoutDir = LocalLayoutDirection.current
     val view = LocalView.current
 
-    BackHandler { onBack() }
-
     DisposableEffect(view) {
         val window = (view.context as? Activity)?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val controller = runCatching { window?.let { WindowCompat.getInsetsController(it, view) } }.getOrNull()
         val prev = controller?.isAppearanceLightStatusBars ?: true
-        controller?.isAppearanceLightStatusBars = false
-        onDispose { controller?.isAppearanceLightStatusBars = prev }
+        runCatching { controller?.isAppearanceLightStatusBars = false }
+        onDispose { runCatching { controller?.isAppearanceLightStatusBars = prev } }
     }
 
     val initialMeta = remember(existingDocument?.id) {

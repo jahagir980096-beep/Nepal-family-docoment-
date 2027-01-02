@@ -223,6 +223,7 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
     var previousScreenBeforeScanner by remember { mutableStateOf(AppScreen.DOC_EDITOR) }
     var previousScreenBeforeCardView by remember { mutableStateOf(AppScreen.DOCUMENTS) }
     var viewingDocumentId by remember { mutableStateOf<Long?>(null) }
+    var lastViewedCardItem by remember { mutableStateOf<DocumentWithStatus?>(null) }
     var editingDocumentId by remember { mutableStateOf<Long?>(null) }
     var preselectedCategoryId by remember { mutableStateOf<Long?>(null) }
     var shareTarget by remember { mutableStateOf<DocumentWithStatus?>(null) }
@@ -231,6 +232,38 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
     var pendingScanSide by remember { mutableStateOf("FRONT") }
     var pendingScanOcr by remember { mutableStateOf<String?>(null) }
     var pendingScanPdf by remember { mutableStateOf<String?>(null) }
+
+    fun navigateBackFromCardView() {
+        currentScreen = previousScreenBeforeCardView
+    }
+
+    fun navigateBackFromEditor() {
+        val backToCard = editingDocumentId != null && viewingDocumentId == editingDocumentId
+        editingDocumentId = null
+        preselectedCategoryId = null
+        viewModel.clearEditorDraft()
+        pendingScanPath = null
+        pendingScanOcr = null
+        pendingScanPdf = null
+        currentScreen = if (backToCard) AppScreen.DOC_CARD_VIEW else AppScreen.DOCUMENTS
+    }
+
+    fun navigateBackFromScanner() {
+        currentScreen = if (previousScreenBeforeScanner == AppScreen.DOC_EDITOR && viewModel.editorDraft.value != null) {
+            AppScreen.DOC_EDITOR
+        } else {
+            AppScreen.DOCUMENTS
+        }
+    }
+
+    fun navigateBackToHome() {
+        if (currentScreen == AppScreen.DOCUMENTS) {
+            viewModel.setCategoryFilter(null)
+            viewModel.setMemberFilter(null)
+            viewModel.updateSearchQuery("")
+        }
+        currentScreen = AppScreen.HOME
+    }
 
     val navTabs = remember(s) {
         listOf(
@@ -247,6 +280,18 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
 
     // Render unified Liquid Glass ambient orbs behind all main app screens except full-screen camera/card viewer
     val needsBackdrop = currentScreen != AppScreen.SCANNER && currentScreen != AppScreen.DOC_CARD_VIEW
+
+    // Single authoritative BackHandler outside AnimatedContent & backdrop toggles so pressing Back
+    // on Citizenship/any document or sub-screen ALWAYS returns cleanly instead of closing the app.
+    BackHandler(enabled = shareTarget != null || currentScreen != AppScreen.HOME) {
+        when {
+            shareTarget != null -> shareTarget = null
+            currentScreen == AppScreen.SCANNER -> navigateBackFromScanner()
+            currentScreen == AppScreen.DOC_EDITOR -> navigateBackFromEditor()
+            currentScreen == AppScreen.DOC_CARD_VIEW -> navigateBackFromCardView()
+            else -> navigateBackToHome()
+        }
+    }
 
     val shellContent: @Composable () -> Unit = {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -305,22 +350,6 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                         }
                     }
                 ) { innerPadding ->
-                    BackHandler(enabled = shareTarget != null) {
-                        shareTarget = null
-                    }
-                    BackHandler(
-                        enabled = shareTarget == null &&
-                            (currentScreen == AppScreen.FAMILY ||
-                                currentScreen == AppScreen.DOCUMENTS ||
-                                currentScreen == AppScreen.SETTINGS)
-                    ) {
-                        if (currentScreen == AppScreen.DOCUMENTS) {
-                            viewModel.setCategoryFilter(null)
-                            viewModel.setMemberFilter(null)
-                            viewModel.updateSearchQuery("")
-                        }
-                        currentScreen = AppScreen.HOME
-                    }
                     AnimatedContent(
                         targetState = currentScreen,
                         transitionSpec = {
@@ -544,9 +573,13 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
 
                         AppScreen.DOC_CARD_VIEW -> {
                             val enrichedDocuments by viewModel.enrichedDocuments.collectAsStateWithLifecycle()
-                            val targetItem = viewingDocumentId?.let { id ->
+                            val liveItem = viewingDocumentId?.let { id ->
                                 enrichedDocuments.find { it.document.id == id }
                             }
+                            if (liveItem != null) {
+                                lastViewedCardItem = liveItem
+                            }
+                            val targetItem = liveItem ?: lastViewedCardItem?.takeIf { it.document.id == viewingDocumentId }
                             if (targetItem != null) {
                                 DocumentCardViewScreen(
                                     item = targetItem,
@@ -560,13 +593,13 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                         viewModel.clearEditorDraft()
                                         currentScreen = AppScreen.DOC_EDITOR
                                     },
-                                    onBack = { currentScreen = previousScreenBeforeCardView },
+                                    onBack = { navigateBackFromCardView() },
                                     onShowToast = { viewModel.showToast(it) },
                                     contentPadding = innerPadding
                                 )
-                            } else {
-                                LaunchedEffect(Unit) {
-                                    currentScreen = previousScreenBeforeCardView
+                            } else if (enrichedDocuments.isNotEmpty() || viewingDocumentId == null) {
+                                LaunchedEffect(viewingDocumentId, enrichedDocuments.size) {
+                                    navigateBackFromCardView()
                                 }
                             }
                         }
@@ -607,16 +640,12 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                     onDelete = { doc ->
                                         viewModel.deleteDocument(doc)
                                         viewingDocumentId = null
+                                        lastViewedCardItem = null
                                         editingDocumentId = null
                                         preselectedCategoryId = null
                                         currentScreen = AppScreen.DOCUMENTS
                                     },
-                                    onBack = {
-                                        val backToCard = editingDocumentId != null && viewingDocumentId == editingDocumentId
-                                        editingDocumentId = null
-                                        preselectedCategoryId = null
-                                        currentScreen = if (backToCard) AppScreen.DOC_CARD_VIEW else AppScreen.DOCUMENTS
-                                    },
+                                    onBack = { navigateBackFromEditor() },
                                     onShowToast = { viewModel.showToast(it) },
                                     contentPadding = innerPadding
                                 )
@@ -665,20 +694,12 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                     onDelete = { doc ->
                                         viewModel.deleteDocument(doc)
                                         viewingDocumentId = null
+                                        lastViewedCardItem = null
                                         editingDocumentId = null
                                         preselectedCategoryId = null
                                         currentScreen = AppScreen.DOCUMENTS
                                     },
-                                    onBack = {
-                                        val backToCard = editingDocumentId != null && viewingDocumentId == editingDocumentId
-                                        editingDocumentId = null
-                                        preselectedCategoryId = null
-                                        viewModel.clearEditorDraft()
-                                        pendingScanPath = null
-                                        pendingScanOcr = null
-                                        pendingScanPdf = null
-                                        currentScreen = if (backToCard) AppScreen.DOC_CARD_VIEW else AppScreen.DOCUMENTS
-                                    },
+                                    onBack = { navigateBackFromEditor() },
                                     onShowToast = { viewModel.showToast(it) },
                                     contentPadding = innerPadding
                                 )
@@ -702,7 +723,7 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
                                     pendingScanPdf = pdf
                                     currentScreen = previousScreenBeforeScanner
                                 },
-                                onBack = { currentScreen = if (previousScreenBeforeScanner == AppScreen.DOC_EDITOR && editorDraft != null) AppScreen.DOC_EDITOR else AppScreen.DOCUMENTS },
+                                onBack = { navigateBackFromScanner() },
                                 contentPadding = innerPadding
                             )
                         }
@@ -713,10 +734,13 @@ private fun VaultMainShell(viewModel: VaultViewModel) {
         }
     }
 
-    if (needsBackdrop) {
-        LiquidGlassBackdrop { shellContent() }
-    } else {
-        Box(modifier = Modifier.fillMaxSize()) { shellContent() }
+    // Keep shellContent mounted inside a single stable Box so entering/exiting DOC_CARD_VIEW
+    // or SCANNER never disposes and recreates Scaffold, AnimatedContent, or BackHandler.
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (needsBackdrop) {
+            LiquidGlassBackdrop(modifier = Modifier.fillMaxSize()) {}
+        }
+        shellContent()
     }
 
     shareTarget?.let { target ->

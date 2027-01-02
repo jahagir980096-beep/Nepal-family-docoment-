@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import android.app.Activity
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -131,14 +130,13 @@ fun DocumentsScreen(
     val activeCategory = selectedCategoryFilterId?.let { id -> categories.find { it.id == id } }
 
     if (activeCategory != null) {
-        BackHandler { onBackFromCategory() }
         DisposableEffect(view) {
             val window = (view.context as? Activity)?.window
-            val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+            val controller = runCatching { window?.let { WindowCompat.getInsetsController(it, view) } }.getOrNull()
             val prev = controller?.isAppearanceLightStatusBars ?: true
-            controller?.isAppearanceLightStatusBars = false
+            runCatching { controller?.isAppearanceLightStatusBars = false }
             onDispose {
-                controller?.isAppearanceLightStatusBars = prev
+                runCatching { controller?.isAppearanceLightStatusBars = prev }
             }
         }
     }
@@ -591,23 +589,25 @@ fun DocumentsScreen(
                         }
 
                         val copyableText = remember(doc, item.memberName, item.categoryKey, s.isNepali) {
-                            com.example.scanner.OfflineOcrEngine.formatDocumentShareText(
-                                docName = doc.name,
-                                categoryName = if (s.isNepali) item.categoryNameNe else item.categoryNameEn,
-                                categoryKey = item.categoryKey,
-                                holderName = item.memberName,
-                                docNumber = doc.documentNumber,
-                                issueDateAdIso = doc.issueDateAdIso,
-                                issueDateBsIso = doc.issueDateBsIso,
-                                expiryDateAdIso = doc.expiryDateAdIso,
-                                expiryDateBsIso = doc.expiryDateBsIso,
-                                issuingAuthority = doc.issuingAuthority,
-                                notes = doc.notes,
-                                ocrText = doc.ocrText,
-                                hasExpiryDate = com.example.data.DocumentSideConfig.hasExpiryDate(item.categoryKey),
-                                isNepali = s.isNepali,
-                                includeRawOcr = false
-                            )
+                            runCatching {
+                                com.example.scanner.OfflineOcrEngine.formatDocumentShareText(
+                                    docName = doc.name,
+                                    categoryName = if (s.isNepali) item.categoryNameNe else item.categoryNameEn,
+                                    categoryKey = item.categoryKey,
+                                    holderName = item.memberName,
+                                    docNumber = doc.documentNumber,
+                                    issueDateAdIso = doc.issueDateAdIso,
+                                    issueDateBsIso = doc.issueDateBsIso,
+                                    expiryDateAdIso = doc.expiryDateAdIso,
+                                    expiryDateBsIso = doc.expiryDateBsIso,
+                                    issuingAuthority = doc.issuingAuthority,
+                                    notes = doc.notes,
+                                    ocrText = doc.ocrText,
+                                    hasExpiryDate = com.example.data.DocumentSideConfig.hasExpiryDate(item.categoryKey),
+                                    isNepali = s.isNepali,
+                                    includeRawOcr = false
+                                )
+                            }.getOrElse { doc.name }
                         }
 
                         GlassCard(

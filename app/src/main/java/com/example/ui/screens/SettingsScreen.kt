@@ -1451,8 +1451,8 @@ fun SettingsScreen(
                             backupError = if (s.isNepali) "कृपया सही Gmail ठेगाना हाल्नुहोस्।" else "Please enter a valid email address."
                             return@Button
                         }
-                        if (password.length < 6) {
-                            backupError = if (s.isNepali) "ब्याकअप पासवर्ड कम्तिमा ६ अक्षरको हुनुपर्छ।" else "Backup password must be at least 6 characters."
+                        if (password.length < 4) {
+                            backupError = if (s.isNepali) "ब्याकअप पासवर्ड कम्तिमा ४ अक्षरको हुनुपर्छ।" else "Backup password must be at least 4 characters."
                             return@Button
                         }
                         busy = true
@@ -1553,7 +1553,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it; statusMsg = null },
-                        label = { Text(s.backupPassword) },
+                        label = { Text(if (s.isNepali) "ब्याकअप पासवर्ड हाल्नुहोस्" else "Backup Password") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
@@ -1568,7 +1568,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth().testTag("restore_password_input")
                     )
                     OutlinedButton(
-                        enabled = password.length >= 6 && !busy,
+                        enabled = password.isNotEmpty() && !busy,
                         onClick = {
                             val targetUri = pendingRestoreUri ?: return@OutlinedButton
                             busy = true
@@ -1588,7 +1588,7 @@ fun SettingsScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = password.length >= 6 && !busy,
+                    enabled = password.isNotEmpty() && !busy,
                     onClick = {
                         val targetUri = pendingRestoreUri ?: return@Button
                         busy = true

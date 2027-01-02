@@ -70,7 +70,7 @@ class BackupManager(
 
     suspend fun createEncryptedBackup(password: String, destinationFile: File? = null): BackupResult =
         withContext(Dispatchers.IO) {
-            require(password.length >= 6) { "Backup password must be at least 6 characters." }
+            require(password.length >= 4) { "Backup password must be at least 4 characters." }
 
             val members = repository.getAllMembersOnce()
             val categories = repository.getAllCategoriesOnce()
@@ -453,10 +453,32 @@ class BackupManager(
         found.values.sortedByDescending { it.modifiedAtMs }
     }
 
+    private fun decryptWithPasswordFallback(bytes: ByteArray, password: String): ByteArray {
+        val candidates = linkedSetOf<String>()
+        if (password.isNotEmpty()) candidates.add(password)
+        val trimmed = password.trim()
+        if (trimmed.isNotEmpty()) candidates.add(trimmed)
+        val ascii = com.example.util.NepaliCalendar.toAsciiDigits(password)
+        if (ascii.isNotEmpty()) candidates.add(ascii)
+        val asciiTrimmed = com.example.util.NepaliCalendar.toAsciiDigits(trimmed)
+        if (asciiTrimmed.isNotEmpty()) candidates.add(asciiTrimmed)
+
+        var lastAuthError: javax.crypto.AEADBadTagException? = null
+        for (candidate in candidates) {
+            try {
+                return CryptoVault.decryptWithPassword(bytes, candidate)
+            } catch (e: javax.crypto.AEADBadTagException) {
+                lastAuthError = e
+            }
+        }
+        throw lastAuthError ?: javax.crypto.AEADBadTagException("Authentication failed")
+    }
+
     suspend fun verifyBackupFile(uri: Uri, password: String): Boolean = withContext(Dispatchers.IO) {
         try {
+            if (password.isEmpty()) return@withContext false
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext false
-            val plainZip = CryptoVault.decryptWithPassword(bytes, password)
+            val plainZip = decryptWithPasswordFallback(bytes, password)
             val entries = readZipEntries(plainZip)
             val dataBytes = entries["data.json"] ?: return@withContext false
             val manifestBytes = entries["manifest.json"] ?: return@withContext false
@@ -478,7 +500,7 @@ class BackupManager(
         withContext(Dispatchers.IO) {
             require(password.isNotEmpty()) { "Backup password is required." }
             val plainZip = try {
-                CryptoVault.decryptWithPassword(bytes, password)
+                decryptWithPasswordFallback(bytes, password)
             } catch (e: javax.crypto.AEADBadTagException) {
                 throw SecurityException("Wrong backup password. Please enter the exact password used when creating this backup.", e)
             } catch (e: java.security.GeneralSecurityException) {
