@@ -1261,7 +1261,7 @@ fun ShareDocumentDialog(
                                 val safeName = ShareHelper.sanitizeFileName(docName, "document")
                                 val shareDir = File(context.cacheDir, "share_cache").apply { mkdirs() }
                                 val outFile = File(shareDir, "$safeName.pdf")
-                                val ok = ImageProcessor.generateDocumentPdf(
+                                val generated = ImageProcessor.generateDocumentPdf(
                                     outputFile = outFile,
                                     docName = docName,
                                     docNumber = docNumber,
@@ -1270,8 +1270,8 @@ fun ShareDocumentDialog(
                                     backPath = backFile?.absolutePath,
                                     ocrText = fullShareText
                                 )
-                                if (ok && outFile.exists() && outFile.length() > 0L) {
-                                    ShareHelper.shareFile(context, outFile, "application/pdf", docName, structuredDetailsText)
+                                if (generated.exists() && generated.length() > 0L) {
+                                    ShareHelper.shareFile(context, generated, "application/pdf", docName, structuredDetailsText)
                                 } else {
                                     runCatching {
                                         android.widget.Toast.makeText(
