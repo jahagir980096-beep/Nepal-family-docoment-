@@ -100,7 +100,9 @@ import com.example.util.BsDate
 import com.example.util.LocalAppStrings
 import com.example.util.NepaliCalendar
 import com.example.util.ShareHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -222,71 +224,75 @@ fun DocumentEditorScreen(
 
     // Smart auto-fill helper: populates empty fields from OCR text without overwriting manual edits
     fun applyExtractedFields(parsed: com.example.scanner.ExtractedFields, forceFillNonEmpty: Boolean = false) {
-        if ((docNumber.isBlank() || forceFillNonEmpty) && !parsed.documentNumber.isNullOrBlank()) {
-            docNumber = parsed.documentNumber
-        }
-        if ((authority.isBlank() || forceFillNonEmpty) && !parsed.detectedAuthority.isNullOrBlank()) {
-            authority = parsed.detectedAuthority
-        }
-        val candidateNames = listOfNotNull(parsed.detectedName, parsed.detectedNameNe)
-        if (selectedMemberId == null && candidateNames.isNotEmpty()) {
-            val matched = members.find { member ->
-                candidateNames.any { cand ->
-                    member.fullName.equals(cand, ignoreCase = true) ||
-                        member.fullName.contains(cand, ignoreCase = true) ||
-                        cand.contains(member.fullName, ignoreCase = true)
-                }
+        runCatching {
+            if ((docNumber.isBlank() || forceFillNonEmpty) && !parsed.documentNumber.isNullOrBlank()) {
+                docNumber = parsed.documentNumber
             }
-            if (matched != null) selectedMemberId = matched.id
-        }
-        val isPassportCategory = selectedCategory?.key.equals("passport", ignoreCase = true)
-        if ((issueAd.isNullOrBlank() && issueBs.isNullOrBlank()) || forceFillNonEmpty) {
-            val iso = OfflineOcrEngine.normalizeDateIso(parsed.detectedIssueDate)
-            if (iso != null) {
-                val yr = iso.substringBefore("-").toIntOrNull() ?: 0
-                if (yr >= 2050 && !isPassportCategory) {
-                    val bs = BsDate.parseOrNull(iso)
-                    if (bs != null) {
-                        issueBs = bs.toIsoString()
-                        issueAd = NepaliCalendar.bsToAdIso(bs)
-                    }
-                } else {
-                    val ad = NepaliCalendar.parseAdIso(iso)
-                    if (ad != null) {
-                        issueAd = NepaliCalendar.formatAdIso(ad.first, ad.second, ad.third)
-                        issueBs = NepaliCalendar.adToBs(ad.first, ad.second, ad.third)?.toIsoString()
+            if ((authority.isBlank() || forceFillNonEmpty) && !parsed.detectedAuthority.isNullOrBlank()) {
+                authority = parsed.detectedAuthority
+            }
+            val candidateNames = listOfNotNull(parsed.detectedName, parsed.detectedNameNe)
+            if (selectedMemberId == null && candidateNames.isNotEmpty()) {
+                val matched = members.find { member ->
+                    candidateNames.any { cand ->
+                        member.fullName.equals(cand, ignoreCase = true) ||
+                            member.fullName.contains(cand, ignoreCase = true) ||
+                            cand.contains(member.fullName, ignoreCase = true)
                     }
                 }
+                if (matched != null) selectedMemberId = matched.id
             }
-        }
-        if (sideSpec.hasExpiryDate && ((expiryAd.isNullOrBlank() && expiryBs.isNullOrBlank()) || forceFillNonEmpty)) {
-            val iso = OfflineOcrEngine.normalizeDateIso(parsed.detectedExpiryDate)
-            if (iso != null) {
-                val yr = iso.substringBefore("-").toIntOrNull() ?: 0
-                if (yr >= 2050 && !isPassportCategory) {
-                    val bs = BsDate.parseOrNull(iso)
-                    if (bs != null) {
-                        expiryBs = bs.toIsoString()
-                        expiryAd = NepaliCalendar.bsToAdIso(bs)
-                    }
-                } else {
-                    val ad = NepaliCalendar.parseAdIso(iso)
-                    if (ad != null) {
-                        expiryAd = NepaliCalendar.formatAdIso(ad.first, ad.second, ad.third)
-                        expiryBs = NepaliCalendar.adToBs(ad.first, ad.second, ad.third)?.toIsoString()
+            val isAdPrimaryCategory = selectedCategory?.key.equals("passport", ignoreCase = true) ||
+                selectedCategory?.key.equals("driving_license", ignoreCase = true) ||
+                selectedCategory?.key.equals("visa", ignoreCase = true)
+            if ((issueAd.isNullOrBlank() && issueBs.isNullOrBlank()) || forceFillNonEmpty) {
+                val iso = OfflineOcrEngine.normalizeDateIso(parsed.detectedIssueDate)
+                if (iso != null) {
+                    val yr = iso.substringBefore("-").toIntOrNull() ?: 0
+                    if (yr >= 2050 && !isAdPrimaryCategory) {
+                        val bs = BsDate.parseOrNull(iso)
+                        if (bs != null) {
+                            issueBs = bs.toIsoString()
+                            issueAd = NepaliCalendar.bsToAdIso(bs)
+                        }
+                    } else {
+                        val ad = NepaliCalendar.parseAdIso(iso)
+                        if (ad != null) {
+                            issueAd = NepaliCalendar.formatAdIso(ad.first, ad.second, ad.third)
+                            issueBs = NepaliCalendar.adToBs(ad.first, ad.second, ad.third)?.toIsoString()
+                        }
                     }
                 }
             }
-        }
-        // Clean up legacy redundant auto-notes without overwriting manual user notes
-        val isAutoOrGarbageNote = notes.isBlank() ||
-            notes.equals("Name: XX", ignoreCase = true) ||
-            notes.equals("Name: XXX", ignoreCase = true) ||
-            notes.startsWith("DOB:")
-        if ((isAutoOrGarbageNote || forceFillNonEmpty) && !parsed.detectedPollingCenter.isNullOrBlank()) {
-            notes = "Polling Center: ${parsed.detectedPollingCenter}"
-        } else if (notes.equals("Name: XX", ignoreCase = true) || notes.equals("Name: XXX", ignoreCase = true)) {
-            notes = ""
+            if (sideSpec.hasExpiryDate && ((expiryAd.isNullOrBlank() && expiryBs.isNullOrBlank()) || forceFillNonEmpty)) {
+                val iso = OfflineOcrEngine.normalizeDateIso(parsed.detectedExpiryDate)
+                if (iso != null) {
+                    val yr = iso.substringBefore("-").toIntOrNull() ?: 0
+                    if (yr >= 2050 && !isAdPrimaryCategory) {
+                        val bs = BsDate.parseOrNull(iso)
+                        if (bs != null) {
+                            expiryBs = bs.toIsoString()
+                            expiryAd = NepaliCalendar.bsToAdIso(bs)
+                        }
+                    } else {
+                        val ad = NepaliCalendar.parseAdIso(iso)
+                        if (ad != null) {
+                            expiryAd = NepaliCalendar.formatAdIso(ad.first, ad.second, ad.third)
+                            expiryBs = NepaliCalendar.adToBs(ad.first, ad.second, ad.third)?.toIsoString()
+                        }
+                    }
+                }
+            }
+            // Clean up legacy redundant auto-notes without overwriting manual user notes
+            val isAutoOrGarbageNote = notes.isBlank() ||
+                notes.equals("Name: XX", ignoreCase = true) ||
+                notes.equals("Name: XXX", ignoreCase = true) ||
+                notes.startsWith("DOB:")
+            if ((isAutoOrGarbageNote || forceFillNonEmpty) && !parsed.detectedPollingCenter.isNullOrBlank()) {
+                notes = "Polling Center: ${parsed.detectedPollingCenter}"
+            } else if (notes.equals("Name: XX", ignoreCase = true) || notes.equals("Name: XXX", ignoreCase = true)) {
+                notes = ""
+            }
         }
     }
 
@@ -301,18 +307,24 @@ fun DocumentEditorScreen(
             consumed = true
         }
         if (!pendingOcrText.isNullOrBlank()) {
-            val merged = OfflineOcrEngine.mergeSideOcrText(
-                existingText = ocrField.text,
-                side = pendingSide,
-                newSideText = pendingOcrText,
-                isDoubleSided = isDouble,
-                categoryKey = catKey
-            )
-            ocrField = TextFieldValue(merged)
-            val parsed = OfflineOcrEngine.parseSmartFields(merged, categoryKey = catKey)
-            applyExtractedFields(parsed)
-            if (name.isBlank() && cat != null) {
-                name = if (s.isNepali) cat.nameNe else cat.nameEn
+            runCatching {
+                val merged = withContext(Dispatchers.Default) {
+                    OfflineOcrEngine.mergeSideOcrText(
+                        existingText = ocrField.text,
+                        side = pendingSide,
+                        newSideText = pendingOcrText,
+                        isDoubleSided = isDouble,
+                        categoryKey = catKey
+                    )
+                }
+                ocrField = TextFieldValue(merged)
+                val parsed = withContext(Dispatchers.Default) {
+                    OfflineOcrEngine.parseSmartFields(merged, categoryKey = catKey)
+                }
+                applyExtractedFields(parsed)
+                if (name.isBlank() && cat != null) {
+                    name = if (s.isNepali) cat.nameNe else cat.nameEn
+                }
             }
             consumed = true
         }
@@ -330,17 +342,22 @@ fun DocumentEditorScreen(
         if (uri != null) {
             scope.launch {
                 isProcessingFront = true
-                val targetFile = repository.newVaultImageFile("front")
-                val saved = runCatching {
-                    ImageProcessor.autoScanGalleryToFile(context, uri, targetFile)
-                        ?: repository.importUriToVault(uri, repository.vaultDocsDir, "jpg", "front")
-                }.getOrNull()
-                if (saved != null) {
-                    frontPath = saved
-                    onDraftChanged(currentDraft())
-                    onShowToast(if (s.isNepali) "अगाडिको फोटो स्क्यान गरेर क्लियर गरियो" else "Front photo auto-straightened & enhanced")
+                try {
+                    val targetFile = repository.newVaultImageFile("front")
+                    val saved = try {
+                        ImageProcessor.autoScanGalleryToFile(context, uri, targetFile)
+                            ?: repository.importUriToVault(uri, repository.vaultDocsDir, "jpg", "front")
+                    } catch (_: Throwable) {
+                        runCatching { repository.importUriToVault(uri, repository.vaultDocsDir, "jpg", "front") }.getOrNull()
+                    }
+                    if (saved != null) {
+                        frontPath = saved
+                        onDraftChanged(currentDraft())
+                        onShowToast(if (s.isNepali) "अगाडिको फोटो स्क्यान गरेर क्लियर गरियो" else "Front photo auto-straightened & enhanced")
+                    }
+                } finally {
+                    isProcessingFront = false
                 }
-                isProcessingFront = false
             }
         }
     }
@@ -349,17 +366,22 @@ fun DocumentEditorScreen(
         if (uri != null) {
             scope.launch {
                 isProcessingBack = true
-                val targetFile = repository.newVaultImageFile("back")
-                val saved = runCatching {
-                    ImageProcessor.autoScanGalleryToFile(context, uri, targetFile)
-                        ?: repository.importUriToVault(uri, repository.vaultDocsDir, "jpg", "back")
-                }.getOrNull()
-                if (saved != null) {
-                    backPath = saved
-                    onDraftChanged(currentDraft())
-                    onShowToast(if (s.isNepali) "पछाडिको फोटो स्क्यान गरेर क्लियर गरियो" else "Back photo auto-straightened & enhanced")
+                try {
+                    val targetFile = repository.newVaultImageFile("back")
+                    val saved = try {
+                        ImageProcessor.autoScanGalleryToFile(context, uri, targetFile)
+                            ?: repository.importUriToVault(uri, repository.vaultDocsDir, "jpg", "back")
+                    } catch (_: Throwable) {
+                        runCatching { repository.importUriToVault(uri, repository.vaultDocsDir, "jpg", "back") }.getOrNull()
+                    }
+                    if (saved != null) {
+                        backPath = saved
+                        onDraftChanged(currentDraft())
+                        onShowToast(if (s.isNepali) "पछाडिको फोटो स्क्यान गरेर क्लियर गरियो" else "Back photo auto-straightened & enhanced")
+                    }
+                } finally {
+                    isProcessingBack = false
                 }
-                isProcessingBack = false
             }
         }
     }
@@ -376,7 +398,9 @@ fun DocumentEditorScreen(
     }
 
     val parsedFields = remember(ocrField.text, selectedCategory?.key) {
-        OfflineOcrEngine.parseSmartFields(ocrField.text, categoryKey = selectedCategory?.key.orEmpty())
+        runCatching {
+            OfflineOcrEngine.parseSmartFields(ocrField.text, categoryKey = selectedCategory?.key.orEmpty())
+        }.getOrElse { com.example.scanner.ExtractedFields(ocrField.text) }
     }
     val oneLinePreview = remember(name, selectedMemberName, docNumber, issueBs, issueAd, expiryBs, expiryAd, authority, notes, sideSpec.hasExpiryDate) {
         listOfNotNull(
@@ -471,9 +495,10 @@ fun DocumentEditorScreen(
                     Spacer(Modifier.width(6.dp))
                     Text(if (pdfPath != null) s.pdfAttached else s.attachPdf, maxLines = 1)
                 }
-                if (pdfPath != null) {
+                val safePdfPath = pdfPath?.takeIf { it.isNotBlank() }
+                if (safePdfPath != null) {
                     OutlinedButton(
-                        onClick = { ShareHelper.openPdfExternal(context, File(pdfPath!!)) },
+                        onClick = { ShareHelper.openPdfExternal(context, File(safePdfPath)) },
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Text(s.openPdf)
@@ -555,10 +580,16 @@ fun DocumentEditorScreen(
                     shape = RoundedCornerShape(14.dp)
                 )
 
+                val preferAdDate = selectedCategory?.key.equals("passport", ignoreCase = true) ||
+                    selectedCategory?.key.equals("driving_license", ignoreCase = true) ||
+                    selectedCategory?.key.equals("visa", ignoreCase = true) ||
+                    selectedCategory?.key.equals("residence_permit", ignoreCase = true)
+
                 DualDateField(
                     label = s.issueDate,
                     adIso = issueAd,
                     bsIso = issueBs,
+                    initialMode = if (preferAdDate || (issueBs.isNullOrBlank() && !issueAd.isNullOrBlank())) "AD" else "BS",
                     onDateChanged = { ad, bs, _ -> issueAd = ad; issueBs = bs }
                 )
 
@@ -569,6 +600,7 @@ fun DocumentEditorScreen(
                         label = s.expiryDate,
                         adIso = expiryAd,
                         bsIso = expiryBs,
+                        initialMode = if (preferAdDate || (expiryBs.isNullOrBlank() && !expiryAd.isNullOrBlank())) "AD" else "BS",
                         onDateChanged = { ad, bs, _ -> expiryAd = ad; expiryBs = bs }
                     )
                 }
@@ -642,76 +674,90 @@ fun DocumentEditorScreen(
                     onClick = {
                         scope.launch {
                             isRunningOcr = true
-                            val catKey = selectedCategory?.key.orEmpty()
-                            val isDouble = DocumentSideConfig.isDoubleSided(catKey)
-                            var workingOcr = ""
-                            val frontOcrMode = when {
-                                catKey.equals("passport", ignoreCase = true) -> OcrScriptMode.LATIN
-                                catKey.equals("citizenship", ignoreCase = true) -> OcrScriptMode.DEVANAGARI
-                                else -> OcrScriptMode.BOTH
-                            }
-                            val backOcrMode = if (catKey.equals("passport", ignoreCase = true)) OcrScriptMode.LATIN else OcrScriptMode.BOTH
-                            frontPath?.let { p ->
-                                ImageProcessor.loadBitmapFromFile(p)?.let { bmp ->
-                                    val res = OfflineOcrEngine.recognizeText(
-                                        bitmap = bmp,
-                                        mode = frontOcrMode,
-                                        categoryKey = catKey,
-                                        side = "FRONT"
-                                    )
-                                    if (res.fullText.isNotBlank()) {
-                                        workingOcr = OfflineOcrEngine.mergeSideOcrText(
-                                            existingText = workingOcr,
-                                            side = "FRONT",
-                                            newSideText = res.fullText,
-                                            isDoubleSided = isDouble,
-                                            categoryKey = catKey
-                                        )
-                                    }
-                                    bmp.recycle()
+                            try {
+                                val catKey = selectedCategory?.key.orEmpty()
+                                val isDouble = DocumentSideConfig.isDoubleSided(catKey)
+                                var workingOcr = ""
+                                val frontOcrMode = when {
+                                    catKey.equals("passport", ignoreCase = true) -> OcrScriptMode.LATIN
+                                    catKey.equals("citizenship", ignoreCase = true) -> OcrScriptMode.DEVANAGARI
+                                    else -> OcrScriptMode.BOTH
                                 }
-                            }
-                            if (isDouble) {
-                                backPath?.let { p ->
-                                    ImageProcessor.loadBitmapFromFile(p)?.let { bmp ->
-                                        val res = OfflineOcrEngine.recognizeText(
-                                            bitmap = bmp,
-                                            mode = backOcrMode,
-                                            categoryKey = catKey,
-                                            side = "BACK"
-                                        )
-                                        if (res.fullText.isNotBlank()) {
-                                            workingOcr = OfflineOcrEngine.mergeSideOcrText(
-                                                existingText = workingOcr,
-                                                side = "BACK",
-                                                newSideText = res.fullText,
-                                                isDoubleSided = true,
-                                                categoryKey = catKey
+                                val backOcrMode = if (catKey.equals("passport", ignoreCase = true)) OcrScriptMode.LATIN else OcrScriptMode.BOTH
+                                frontPath?.let { p ->
+                                    ImageProcessor.loadBitmapFromFile(p, maxDimension = 1600)?.let { bmp ->
+                                        try {
+                                            val res = OfflineOcrEngine.recognizeText(
+                                                bitmap = bmp,
+                                                mode = frontOcrMode,
+                                                categoryKey = catKey,
+                                                side = "FRONT"
                                             )
+                                            if (res.fullText.isNotBlank()) {
+                                                workingOcr = OfflineOcrEngine.mergeSideOcrText(
+                                                    existingText = workingOcr,
+                                                    side = "FRONT",
+                                                    newSideText = res.fullText,
+                                                    isDoubleSided = isDouble,
+                                                    categoryKey = catKey
+                                                )
+                                            }
+                                        } finally {
+                                            if (!bmp.isRecycled) bmp.recycle()
                                         }
-                                        bmp.recycle()
                                     }
                                 }
-                            }
-                            if (workingOcr.isBlank()) {
+                                if (isDouble) {
+                                    backPath?.let { p ->
+                                        ImageProcessor.loadBitmapFromFile(p, maxDimension = 1600)?.let { bmp ->
+                                            try {
+                                                val res = OfflineOcrEngine.recognizeText(
+                                                    bitmap = bmp,
+                                                    mode = backOcrMode,
+                                                    categoryKey = catKey,
+                                                    side = "BACK"
+                                                )
+                                                if (res.fullText.isNotBlank()) {
+                                                    workingOcr = OfflineOcrEngine.mergeSideOcrText(
+                                                        existingText = workingOcr,
+                                                        side = "BACK",
+                                                        newSideText = res.fullText,
+                                                        isDoubleSided = true,
+                                                        categoryKey = catKey
+                                                    )
+                                                }
+                                            } finally {
+                                                if (!bmp.isRecycled) bmp.recycle()
+                                            }
+                                        }
+                                    }
+                                }
+                                if (workingOcr.isBlank()) {
+                                    onShowToast(s.ocrNoText)
+                                } else {
+                                    ocrField = TextFieldValue(workingOcr)
+                                    val smartParsed = withContext(Dispatchers.Default) {
+                                        OfflineOcrEngine.parseSmartFields(workingOcr, categoryKey = catKey)
+                                    }
+                                    applyExtractedFields(smartParsed)
+                                    if (name.isBlank()) {
+                                        val cat = uniqueCategories.find { it.id == selectedCategoryId }
+                                        if (cat != null) name = if (s.isNepali) cat.nameNe else cat.nameEn
+                                    }
+                                    onDraftChanged(currentDraft())
+                                    onShowToast(
+                                        if (isDouble && !frontPath.isNullOrBlank() && !backPath.isNullOrBlank()) {
+                                            if (s.isNepali) "अगाडि र पछाडि दुवैको टेक्स्ट निकालियो" else "Both Front & Back text extracted"
+                                        } else {
+                                            if (s.isNepali) "विवरण स्वतः भरियो — कृपया जाँच गर्नुहोस्" else "Details auto-filled — please review"
+                                        }
+                                    )
+                                }
+                            } catch (_: Throwable) {
                                 onShowToast(s.ocrNoText)
-                            } else {
-                                ocrField = TextFieldValue(workingOcr)
-                                applyExtractedFields(OfflineOcrEngine.parseSmartFields(workingOcr, categoryKey = catKey))
-                                if (name.isBlank()) {
-                                    val cat = uniqueCategories.find { it.id == selectedCategoryId }
-                                    if (cat != null) name = if (s.isNepali) cat.nameNe else cat.nameEn
-                                }
-                                onDraftChanged(currentDraft())
-                                onShowToast(
-                                    if (isDouble && !frontPath.isNullOrBlank() && !backPath.isNullOrBlank()) {
-                                        if (s.isNepali) "अगाडि र पछाडि दुवैको टेक्स्ट निकालियो" else "Both Front & Back text extracted"
-                                    } else {
-                                        if (s.isNepali) "विवरण स्वतः भरियो — कृपया जाँच गर्नुहोस्" else "Details auto-filled — please review"
-                                    }
-                                )
+                            } finally {
+                                isRunningOcr = false
                             }
-                            isRunningOcr = false
                         }
                     },
                     shape = RoundedCornerShape(14.dp)
@@ -1046,9 +1092,22 @@ fun ShareDocumentDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var generatingPdf by remember { mutableStateOf(false) }
-    val whatsAppPkg = remember { ShareHelper.getInstalledWhatsAppPackage(context) }
-    val hasFront = !frontPath.isNullOrBlank() && File(frontPath).exists()
-    val hasBack = !backPath.isNullOrBlank() && File(backPath).exists()
+    val whatsAppPkg = remember(context) { runCatching { ShareHelper.getInstalledWhatsAppPackage(context) }.getOrNull() }
+    val frontFile = remember(frontPath) {
+        runCatching {
+            frontPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+        }.getOrNull()
+    }
+    val backFile = remember(backPath) {
+        runCatching {
+            backPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+        }.getOrNull()
+    }
+    val pdfFile = remember(pdfPath) {
+        runCatching {
+            pdfPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+        }.getOrNull()
+    }
     val hasExpiry = remember(categoryKey) { DocumentSideConfig.hasExpiryDate(categoryKey) }
 
     val structuredDetailsText = remember(
@@ -1056,25 +1115,29 @@ fun ShareDocumentDialog(
         expiryDateAdIso, expiryDateBsIso, issuingAuthority, notes, ocrText,
         memberDobAdIso, memberDobBsIso, memberAddress, hasExpiry, s.isNepali
     ) {
-        OfflineOcrEngine.formatDocumentShareText(
-            docName = docName,
-            categoryKey = categoryKey,
-            holderName = holderName,
-            docNumber = docNumber,
-            issueDateAdIso = issueDateAdIso,
-            issueDateBsIso = issueDateBsIso,
-            expiryDateAdIso = expiryDateAdIso,
-            expiryDateBsIso = expiryDateBsIso,
-            issuingAuthority = issuingAuthority,
-            notes = notes,
-            ocrText = ocrText,
-            memberDobAdIso = memberDobAdIso,
-            memberDobBsIso = memberDobBsIso,
-            memberAddress = memberAddress,
-            hasExpiryDate = hasExpiry,
-            isNepali = s.isNepali,
-            includeRawOcr = false
-        )
+        runCatching {
+            OfflineOcrEngine.formatDocumentShareText(
+                docName = docName,
+                categoryKey = categoryKey,
+                holderName = holderName,
+                docNumber = docNumber,
+                issueDateAdIso = issueDateAdIso,
+                issueDateBsIso = issueDateBsIso,
+                expiryDateAdIso = expiryDateAdIso,
+                expiryDateBsIso = expiryDateBsIso,
+                issuingAuthority = issuingAuthority,
+                notes = notes,
+                ocrText = ocrText,
+                memberDobAdIso = memberDobAdIso,
+                memberDobBsIso = memberDobBsIso,
+                memberAddress = memberAddress,
+                hasExpiryDate = hasExpiry,
+                isNepali = s.isNepali,
+                includeRawOcr = false
+            )
+        }.getOrElse {
+            listOf(docName, holderName, docNumber).filter { it.isNotBlank() }.joinToString("\n")
+        }
     }
 
     val fullShareText = remember(structuredDetailsText, ocrText) {
@@ -1083,7 +1146,7 @@ fun ShareDocumentDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!generatingPdf) onDismiss() },
         containerColor = PureWhite,
         title = {
             Column {
@@ -1092,7 +1155,12 @@ fun ShareDocumentDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 // Direct WhatsApp shortcut (sends image + full structured caption, or complete text if no photo)
                 if (whatsAppPkg != null) {
                     Surface(
@@ -1101,29 +1169,33 @@ fun ShareDocumentDialog(
                         color = Color(0xFF1F9E55).copy(alpha = 0.12f),
                         border = BorderStroke(1.dp, Color(0xFF1F9E55).copy(alpha = 0.35f)),
                         onClick = {
-                            when {
-                                hasFront && hasBack -> {
-                                    ShareHelper.shareMultipleFiles(
-                                        context,
-                                        listOf(File(frontPath!!), File(backPath!!)),
-                                        "image/jpeg",
-                                        docName,
-                                        structuredDetailsText,
-                                        targetPackage = whatsAppPkg
-                                    )
+                            try {
+                                when {
+                                    frontFile != null && backFile != null -> {
+                                        ShareHelper.shareMultipleFiles(
+                                            context,
+                                            listOf(frontFile, backFile),
+                                            "image/jpeg",
+                                            docName,
+                                            structuredDetailsText,
+                                            targetPackage = whatsAppPkg
+                                        )
+                                    }
+                                    frontFile != null -> {
+                                        ShareHelper.shareFile(context, frontFile, "image/jpeg", docName, structuredDetailsText, targetPackage = whatsAppPkg)
+                                    }
+                                    backFile != null -> {
+                                        ShareHelper.shareFile(context, backFile, "image/jpeg", docName, structuredDetailsText, targetPackage = whatsAppPkg)
+                                    }
+                                    pdfFile != null -> {
+                                        ShareHelper.shareFile(context, pdfFile, "application/pdf", docName, structuredDetailsText, targetPackage = whatsAppPkg)
+                                    }
+                                    else -> {
+                                        ShareHelper.shareText(context, docName, fullShareText, targetPackage = whatsAppPkg)
+                                    }
                                 }
-                                hasFront -> {
-                                    ShareHelper.shareFile(context, File(frontPath!!), "image/jpeg", docName, structuredDetailsText, targetPackage = whatsAppPkg)
-                                }
-                                hasBack -> {
-                                    ShareHelper.shareFile(context, File(backPath!!), "image/jpeg", docName, structuredDetailsText, targetPackage = whatsAppPkg)
-                                }
-                                !pdfPath.isNullOrBlank() && File(pdfPath).exists() -> {
-                                    ShareHelper.shareFile(context, File(pdfPath), "application/pdf", docName, structuredDetailsText, targetPackage = whatsAppPkg)
-                                }
-                                else -> {
-                                    ShareHelper.shareText(context, docName, fullShareText, targetPackage = whatsAppPkg)
-                                }
+                            } catch (_: Throwable) {
+                                // Handled safely by ShareHelper
                             }
                             onDismiss()
                         }
@@ -1148,60 +1220,85 @@ fun ShareDocumentDialog(
                     Icons.Outlined.TextSnippet,
                     if (s.isNepali) "पूर्ण विवरण टेक्स्ट पठाउनुहोस् (नाम, नं., जन्म मिति...)" else "Share Complete Details (Text)"
                 ) {
-                    ShareHelper.shareText(context, docName, structuredDetailsText)
+                    runCatching { ShareHelper.shareText(context, docName, structuredDetailsText) }
                     onDismiss()
                 }
-                if (hasFront && hasBack) {
+                if (frontFile != null && backFile != null) {
                     ShareRowButton(Icons.Outlined.Image, if (s.isNepali) "अगाडि + पछाडि दुवै फोटो सेयर" else "Share Front + Back Images") {
-                        ShareHelper.shareMultipleFiles(
-                            context,
-                            listOf(File(frontPath!!), File(backPath!!)),
-                            "image/jpeg",
-                            docName,
-                            structuredDetailsText
-                        )
+                        runCatching {
+                            ShareHelper.shareMultipleFiles(
+                                context,
+                                listOf(frontFile, backFile),
+                                "image/jpeg",
+                                docName,
+                                structuredDetailsText
+                            )
+                        }
                         onDismiss()
                     }
                 }
-                if (hasFront) {
+                if (frontFile != null) {
                     ShareRowButton(Icons.Outlined.Image, s.shareFrontImage) {
-                        ShareHelper.shareFile(context, File(frontPath!!), "image/jpeg", docName, structuredDetailsText)
+                        runCatching { ShareHelper.shareFile(context, frontFile, "image/jpeg", docName, structuredDetailsText) }
                         onDismiss()
                     }
                 }
-                if (hasBack) {
+                if (backFile != null) {
                     ShareRowButton(Icons.Outlined.Image, s.shareBackImage) {
-                        ShareHelper.shareFile(context, File(backPath!!), "image/jpeg", docName, structuredDetailsText)
+                        runCatching { ShareHelper.shareFile(context, backFile, "image/jpeg", docName, structuredDetailsText) }
                         onDismiss()
                     }
                 }
                 ShareRowButton(Icons.Outlined.PictureAsPdf, if (generatingPdf) "Generating PDF..." else s.shareCompletePdf) {
-                    if (!pdfPath.isNullOrBlank() && File(pdfPath).exists()) {
-                        ShareHelper.shareFile(context, File(pdfPath), "application/pdf", docName, structuredDetailsText)
+                    if (generatingPdf) return@ShareRowButton
+                    if (pdfFile != null) {
+                        runCatching { ShareHelper.shareFile(context, pdfFile, "application/pdf", docName, structuredDetailsText) }
                         onDismiss()
                     } else {
                         scope.launch {
                             generatingPdf = true
-                            val safeName = ShareHelper.sanitizeFileName(docName, "document")
-                            val outFile = File(File(context.cacheDir, "share_cache").apply { mkdirs() }, "$safeName.pdf")
-                            ImageProcessor.generateDocumentPdf(
-                                outputFile = outFile,
-                                docName = docName,
-                                docNumber = docNumber,
-                                holderName = holderName,
-                                frontPath = frontPath,
-                                backPath = backPath,
-                                ocrText = fullShareText
-                            )
-                            generatingPdf = false
-                            ShareHelper.shareFile(context, outFile, "application/pdf", docName, structuredDetailsText)
-                            onDismiss()
+                            try {
+                                val safeName = ShareHelper.sanitizeFileName(docName, "document")
+                                val shareDir = File(context.cacheDir, "share_cache").apply { mkdirs() }
+                                val outFile = File(shareDir, "$safeName.pdf")
+                                val ok = ImageProcessor.generateDocumentPdf(
+                                    outputFile = outFile,
+                                    docName = docName,
+                                    docNumber = docNumber,
+                                    holderName = holderName,
+                                    frontPath = frontFile?.absolutePath,
+                                    backPath = backFile?.absolutePath,
+                                    ocrText = fullShareText
+                                )
+                                if (ok && outFile.exists() && outFile.length() > 0L) {
+                                    ShareHelper.shareFile(context, outFile, "application/pdf", docName, structuredDetailsText)
+                                } else {
+                                    runCatching {
+                                        android.widget.Toast.makeText(
+                                            context.applicationContext ?: context,
+                                            if (s.isNepali) "PDF बनाउन सकिएन, टेक्स्ट सेयर प्रयास गर्नुहोस्" else "Could not generate PDF",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            } catch (_: Throwable) {
+                                runCatching {
+                                    android.widget.Toast.makeText(
+                                        context.applicationContext ?: context,
+                                        if (s.isNepali) "PDF सेयर गर्न सकिएन" else "Unable to share PDF",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            } finally {
+                                generatingPdf = false
+                                onDismiss()
+                            }
                         }
                     }
                 }
                 if (ocrText.isNotBlank()) {
                     ShareRowButton(Icons.Outlined.Badge, s.shareExtractedText) {
-                        ShareHelper.shareText(context, docName, fullShareText)
+                        runCatching { ShareHelper.shareText(context, docName, fullShareText) }
                         onDismiss()
                     }
                 }

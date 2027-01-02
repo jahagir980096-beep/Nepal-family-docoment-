@@ -24,6 +24,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -1147,5 +1148,203 @@ class ExampleRobolectricTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun `passport malformed long mrz lines never crash ocr parser`() {
+        // Long / shifted MRZ line2 where 'NPL' occurs near index 40+ previously threw StringIndexOutOfBoundsException
+        val weirdMrz = """
+            NEPAL PASSPORT
+            P<NPLTHAPA<<HARI<BAHADUR<<<<<<<<<<<<<<<<<<<<
+            XXXXXXXXXXXXXXX123456789012345678901234567890NPL9505101M3501142<<<<<<
+            PA9988776
+        """.trimIndent()
+
+        val front = com.example.scanner.PassportCardFormatter.formatFrontCompact(weirdMrz, forceFormat = true)
+        assertTrue("Passport front diagram must still format without crashing", front.contains("GOVERNMENT OF NEPAL"))
+        assertTrue("Passport number extracted safely", front.contains("PA9988776"))
+
+        val parsed = OfflineOcrEngine.parseSmartFields(weirdMrz, categoryKey = "passport")
+        assertEquals("PA9988776", parsed.documentNumber)
+        assertNotNull(parsed.detectedName)
+    }
+
+    @Test
+    fun `driving license ocr and card formatter extracts categories blood group and builds front and back diagrams`() {
+        val rawLicense = """
+            GOVERNMENT OF NEPAL
+            MINISTRY OF PHYSICAL INFRASTRUCTURE AND TRANSPORT
+            DEPARTMENT OF TRANSPORT MANAGEMENT
+            DRIVING LICENSE
+            D.L. No.: 01-06-00123456
+            B.G.: O+
+            Name: RAM BAHADUR THAPA
+            Address: Duhabi-4, Sunsari, Koshi
+            D.O.B.: 1995-05-10
+            F/H Name: HARI BAHADUR THAPA
+            Citizenship No.: 06-01-83-01767
+            D.O.I.: 2022-03-15
+            D.O.E.: 2027-03-14
+            Contact: 9842012345
+            Category: A, B, K
+        """.trimIndent()
+
+        // Both English and Nepali category labels must normalize cleanly
+        assertEquals(listOf("A", "K", "B"), com.example.scanner.DrivingLicenseCardFormatter.extractLicenseCategories("Category: A, B, K"))
+        assertEquals(listOf("A", "K", "B"), com.example.scanner.DrivingLicenseCardFormatter.extractLicenseCategories("वर्ग: क, ख, ट"))
+        assertEquals("O+", com.example.scanner.DrivingLicenseCardFormatter.extractBloodGroup(rawLicense))
+        assertEquals("01-06-00123456", com.example.scanner.DrivingLicenseCardFormatter.extractLicenseNumber(rawLicense))
+
+        val front = com.example.scanner.DrivingLicenseCardFormatter.formatFrontCompact(rawLicense, forceFormat = true)
+        assertTrue("License front starts with DOTM header", front.startsWith("GOVERNMENT OF NEPAL • DEPT. OF TRANSPORT MANAGEMENT"))
+        assertTrue("License front includes D.L. No.", front.contains("D.L. No.: 01-06-00123456"))
+        assertTrue("License front includes Category A, K, B", front.contains("Category: A, K, B"))
+        assertTrue("License front includes Blood Group", front.contains("B.G.: O+"))
+        assertTrue("License front includes Holder Name", front.contains("Name: RAM BAHADUR THAPA"))
+        assertTrue("License front includes D.O.I. and D.O.E.", front.contains("D.O.I.: 2022-03-15") && front.contains("D.O.E.: 2027-03-14"))
+
+        val back = com.example.scanner.DrivingLicenseCardFormatter.formatBackCompact("", com.example.scanner.CitizenshipFallbackContext(
+            docNumber = "01-06-00123456",
+            licenseCategories = "A, B, K"
+        ), forceFormat = true)
+        assertTrue("License back explains Category A", back.contains("Cat A:") && back.contains("Motorcycle"))
+        assertTrue("License back explains Category B", back.contains("Cat B:") && back.contains("Car"))
+        assertTrue("License back explains Category K", back.contains("Cat K:") && back.contains("Scooter"))
+
+        val parsed = OfflineOcrEngine.parseSmartFields(rawLicense, categoryKey = "driving_license")
+        assertEquals("01-06-00123456", parsed.documentNumber)
+        assertEquals("A, K, B", parsed.detectedLicenseCategories)
+        assertEquals("O+", parsed.detectedBloodGroup)
+        assertEquals("9842012345", parsed.detectedPhone)
+        assertEquals("2022-03-15", parsed.detectedIssueDate)
+        assertEquals("2027-03-14", parsed.detectedExpiryDate)
+
+        val share = OfflineOcrEngine.formatDocumentShareText(
+            docName = "Smart Driving License",
+            categoryKey = "driving_license",
+            docNumber = parsed.documentNumber.orEmpty(),
+            ocrText = rawLicense,
+            isNepali = false
+        )
+        assertTrue("Share text includes D.L. No", share.contains("D.L. No: 01-06-00123456"))
+        assertTrue("Share text includes Category", share.contains("Category: A, K, B"))
+        assertTrue("Share text includes Blood Group", share.contains("Blood Group: O+"))
+    }
+
+    @Test
+    fun `citizenship voter id and generic categories render structured front and back card diagrams even with partial or empty ocr`() {
+        // Citizenship Front & Back with only saved fallback metadata (e.g. before OCR or partial OCR)
+        val citFallback = com.example.scanner.CitizenshipFallbackContext(
+            docNumber = "06-01-83-01767",
+            citizenshipNumber = "06-01-83-01767",
+            holderNameEn = "SAMIR AHMAD",
+            dobAdIso = "1995-05-10",
+            address = "Duhabi-4, Sunsari, Koshi",
+            authority = "जिल्ला प्रशासन कार्यालय सुनसरी"
+        )
+        val citFront = com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
+            rawText = "",
+            categoryKey = "citizenship",
+            isBackSide = false,
+            fallback = citFallback
+        )
+        assertTrue("Citizenship front must show Nepal Government header", citFront.contains("नेपाल सरकार • गृह मन्त्रालय"))
+        assertTrue("Citizenship front must show Nepali Citizenship title", citFront.contains("नेपाली नागरिकताको प्रमाणपत्र"))
+        assertTrue("Citizenship front must include number", citFront.contains("०६-०१-८३-०१७६७"))
+        assertTrue("Citizenship front must include holder name", citFront.contains("SAMIR AHMAD"))
+        assertTrue("Citizenship front must auto-convert AD DOB to BS", citFront.contains("२०५२-०१-२७"))
+
+        val citBack = com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
+            rawText = "",
+            categoryKey = "citizenship",
+            isBackSide = true,
+            fallback = citFallback
+        )
+        assertTrue("Citizenship back must start with official back title", citBack.startsWith("Nepal Citizenship Certificate (Back)"))
+        assertTrue("Citizenship back must include AD DOB", citBack.contains("1995-05-10"))
+        assertTrue("Citizenship back must include address", citBack.contains("Duhabi-4, Sunsari, Koshi"))
+
+        // Voter ID Front & Back with fallback
+        val voterFallback = com.example.scanner.CitizenshipFallbackContext(
+            docNumber = "20451234",
+            citizenshipNumber = "06-01-83-01767",
+            holderNameNe = "समिर अहमद",
+            dobAdIso = "1995-05-10",
+            address = "दुहबी-४, सुनसरी"
+        )
+        val voterFront = com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
+            rawText = "",
+            categoryKey = "voter_id",
+            isBackSide = false,
+            fallback = voterFallback
+        )
+        assertTrue("Voter front includes Election Commission header", voterFront.contains("निर्वाचन आयोग, नेपाल"))
+        assertTrue("Voter front includes Voter ID No.", voterFront.contains("२०४५१२३४"))
+
+        val voterBack = com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
+            rawText = "",
+            categoryKey = "voter_id",
+            isBackSide = true,
+            fallback = voterFallback
+        )
+        assertTrue("Voter back starts with official back header", voterBack.startsWith("मतदाता परिचयपत्र (पछाडि)"))
+
+        // Generic categories (PAN, National ID, Lalpurja) render authentic card diagrams
+        val panCard = com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
+            rawText = "",
+            categoryKey = "pan_card",
+            isBackSide = false,
+            fallback = com.example.scanner.CitizenshipFallbackContext(
+                docNumber = "601234567",
+                holderNameEn = "SAMIR AHMAD",
+                address = "Sunsari"
+            )
+        )
+        assertTrue("PAN card includes IRD header", panCard.contains("आन्तरिक राजस्व विभाग"))
+        assertTrue("PAN card includes PAN No.", panCard.contains("PAN No.: 601234567"))
+
+        val nidCard = com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
+            rawText = "",
+            categoryKey = "national_id",
+            isBackSide = false,
+            fallback = com.example.scanner.CitizenshipFallbackContext(
+                docNumber = "123-456-789-0",
+                holderNameEn = "SAMIR AHMAD"
+            )
+        )
+        assertTrue("National ID includes NID header", nidCard.contains("राष्ट्रिय परिचयपत्र"))
+        assertTrue("National ID includes NIN", nidCard.contains("NIN: 123-456-789-0"))
+
+        val lalpurjaCard = com.example.scanner.CitizenshipCardFormatter.formatSectionForDisplay(
+            rawText = "कित्ता नं.: 412\nक्षेत्रफल: 0-5-0",
+            categoryKey = "lalpurja",
+            isBackSide = false,
+            fallback = com.example.scanner.CitizenshipFallbackContext(
+                docNumber = "LP-8891",
+                holderNameEn = "SAMIR AHMAD"
+            )
+        )
+        assertTrue("Lalpurja includes Land Revenue header", lalpurjaCard.contains("मालपोत कार्यालय"))
+        assertTrue("Lalpurja preserves Kitta No.", lalpurjaCard.contains("412"))
+    }
+
+    @Test
+    fun `share helper safely handles missing files empty lists clipboard and filename sanitization`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        // Never throws on clipboard copy (even huge text)
+        com.example.util.ShareHelper.copyToClipboard(context, "Test", "A".repeat(60_000))
+
+        // Never throws on nonexistent single/multiple files or PDF
+        val missing = File(context.cacheDir, "does_not_exist_${System.currentTimeMillis()}.jpg")
+        com.example.util.ShareHelper.shareFile(context, missing, "image/jpeg", "Missing")
+        com.example.util.ShareHelper.shareMultipleFiles(context, emptyList(), "image/jpeg", "Empty")
+        com.example.util.ShareHelper.shareMultipleFiles(context, listOf(missing), "image/jpeg", "MissingList")
+        com.example.util.ShareHelper.shareFileToGmail(context, missing, "user@example.com", "Sub", "Body", "Title")
+        com.example.util.ShareHelper.openPdfExternal(context, missing)
+
+        // Filename sanitization strips illegal path characters cleanly
+        assertEquals("Nepal_Citizenship_01", com.example.util.ShareHelper.sanitizeFileName("Nepal/Citizenship: 01"))
+        assertEquals("document", com.example.util.ShareHelper.sanitizeFileName("///..."))
     }
 }

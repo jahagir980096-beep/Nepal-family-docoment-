@@ -24,7 +24,14 @@ data class CitizenshipFallbackContext(
     val fatherName: String = "",
     val motherName: String = "",
     val spouseName: String = "",
-    val pollingCenter: String = ""
+    val pollingCenter: String = "",
+    val licenseCategories: String = "",
+    val bloodGroup: String = "",
+    val phone: String = "",
+    val docName: String = "",
+    val categoryNameEn: String = "",
+    val categoryNameNe: String = "",
+    val notes: String = ""
 )
 
 /**
@@ -33,7 +40,7 @@ data class CitizenshipFallbackContext(
  * - Single-line compact header ("नेपाल सरकार • गृह मन्त्रालय • जिल्ला प्रशासन कार्यालय ...")
  * - Complete structured fields (ना.प्र.नं. | ना.कि., नाम, थर | लिङ्ग, जन्म मिति, जन्मस्थान,
  *   स्थायी बासस्थान, बाबुको नाम, आमाको नाम, पति/पत्नीको नाम) without bleeding adjacent column labels!
- * - Also delegates Nepal Voter ID cards to VoterIdCardFormatter cleanly.
+ * - Also delegates Passport, Voter ID, Driving License, and all other document types cleanly.
  */
 object CitizenshipCardFormatter {
 
@@ -41,6 +48,7 @@ object CitizenshipCardFormatter {
         val t = text.trim()
         if (t.isBlank()) return false
         if (VoterIdCardFormatter.looksLikeVoterId(t)) return false
+        if (DrivingLicenseCardFormatter.looksLikeDrivingLicense(t)) return false
         val hits = listOf(
             "नेपाली नागरिकता", "नागरिकताको प्रमाणपत्र", "ना.प्र.नं", "ना. प्र. नं",
             "जन्मस्थान", "स्थायी बासस्थान", "स्थायी ठेगाना", "बाबुको नाम",
@@ -53,6 +61,7 @@ object CitizenshipCardFormatter {
         val t = text.trim()
         if (t.isBlank()) return false
         if (VoterIdCardFormatter.looksLikeVoterId(t)) return false
+        if (DrivingLicenseCardFormatter.looksLikeDrivingLicense(t)) return false
         val lower = t.lowercase()
         val enHits = listOf(
             "citizenship certificate", "citizenship no", "full name", "full nanme",
@@ -71,27 +80,37 @@ object CitizenshipCardFormatter {
         fallback: CitizenshipFallbackContext = CitizenshipFallbackContext()
     ): String {
         val trimmed = rawText.trim()
-        if (trimmed.isBlank()) return ""
+        val hasFallback = fallback != CitizenshipFallbackContext()
+        if (trimmed.isBlank() && !hasFallback) return ""
+
         val isPassport = categoryKey.equals("passport", ignoreCase = true)
         val isVoter = categoryKey.equals("voter_id", ignoreCase = true)
         val isCit = categoryKey.equals("citizenship", ignoreCase = true)
+        val isLicense = categoryKey.equals("driving_license", ignoreCase = true)
         return when {
-            isPassport && !isBackSide -> PassportCardFormatter.formatFrontCompact(trimmed, fallback)
-            isPassport && isBackSide -> PassportCardFormatter.formatBackCompact(trimmed, fallback)
+            isPassport && !isBackSide -> PassportCardFormatter.formatFrontCompact(trimmed, fallback, forceFormat = true)
+            isPassport && isBackSide -> PassportCardFormatter.formatBackCompact(trimmed, fallback, forceFormat = true)
+            isLicense && !isBackSide -> DrivingLicenseCardFormatter.formatFrontCompact(trimmed, fallback, forceFormat = true)
+            isLicense && isBackSide -> DrivingLicenseCardFormatter.formatBackCompact(trimmed, fallback, forceFormat = true)
             !isBackSide && PassportCardFormatter.looksLikePassportFront(trimmed) ->
-                PassportCardFormatter.formatFrontCompact(trimmed, fallback)
+                PassportCardFormatter.formatFrontCompact(trimmed, fallback, forceFormat = true)
             isBackSide && PassportCardFormatter.looksLikePassportBack(trimmed) ->
-                PassportCardFormatter.formatBackCompact(trimmed, fallback)
-            isVoter && !isBackSide -> VoterIdCardFormatter.formatFrontCompact(trimmed, fallback)
-            isVoter && isBackSide -> VoterIdCardFormatter.formatBackCompact(trimmed, fallback)
+                PassportCardFormatter.formatBackCompact(trimmed, fallback, forceFormat = true)
+            !isBackSide && DrivingLicenseCardFormatter.looksLikeDrivingLicense(trimmed) ->
+                DrivingLicenseCardFormatter.formatFrontCompact(trimmed, fallback, forceFormat = true)
+            isBackSide && DrivingLicenseCardFormatter.looksLikeDrivingLicenseBack(trimmed) ->
+                DrivingLicenseCardFormatter.formatBackCompact(trimmed, fallback, forceFormat = true)
+            isVoter && !isBackSide -> VoterIdCardFormatter.formatFrontCompact(trimmed, fallback, forceFormat = true)
+            isVoter && isBackSide -> VoterIdCardFormatter.formatBackCompact(trimmed, fallback, forceFormat = true)
             !isBackSide && VoterIdCardFormatter.looksLikeVoterId(trimmed) ->
-                VoterIdCardFormatter.formatFrontCompact(trimmed, fallback)
+                VoterIdCardFormatter.formatFrontCompact(trimmed, fallback, forceFormat = true)
             isBackSide && VoterIdCardFormatter.looksLikeVoterIdBack(trimmed) ->
-                VoterIdCardFormatter.formatBackCompact(trimmed, fallback)
-            !isBackSide && (isCit || looksLikeFront(trimmed)) -> formatFrontCompact(trimmed, fallback)
-            isBackSide && (isCit || looksLikeBack(trimmed)) -> formatBackCompact(trimmed, fallback)
+                VoterIdCardFormatter.formatBackCompact(trimmed, fallback, forceFormat = true)
+            !isBackSide && (isCit || looksLikeFront(trimmed)) -> formatFrontCompact(trimmed, fallback, forceFormat = isCit)
+            isBackSide && (isCit || looksLikeBack(trimmed)) -> formatBackCompact(trimmed, fallback, forceFormat = isCit)
             looksLikeFront(trimmed) -> formatFrontCompact(trimmed, fallback)
-            looksLikeBack(trimmed) -> formatBackCompact(trimmed)
+            looksLikeBack(trimmed) -> formatBackCompact(trimmed, fallback)
+            categoryKey.isNotBlank() -> GenericDocumentCardFormatter.formatCompact(trimmed, categoryKey, isBackSide, fallback)
             else -> trimmed
         }
     }
@@ -101,10 +120,12 @@ object CitizenshipCardFormatter {
      */
     fun formatFrontCompact(
         rawText: String,
-        fallback: CitizenshipFallbackContext = CitizenshipFallbackContext()
+        fallback: CitizenshipFallbackContext = CitizenshipFallbackContext(),
+        forceFormat: Boolean = false
     ): String {
         val trimmed = rawText.trim()
-        val alreadyFormatted = trimmed.startsWith("नेपाल सरकार • गृह मन्त्रालय")
+        val alreadyFormatted = trimmed.startsWith("नेपाल सरकार • गृह मन्त्रालय") &&
+            trimmed.contains("नेपाली नागरिकताको प्रमाणपत्र")
         if (alreadyFormatted && fallback == CitizenshipFallbackContext()) return trimmed
 
         val cleaned = if (alreadyFormatted) trimmed else OfflineOcrEngine.cleanOcrOutput(trimmed, allowLatin = false)
@@ -155,7 +176,11 @@ object CitizenshipCardFormatter {
 
         val dobBsAscii = parsed.detectedDobBs?.takeIf { it.isNotBlank() }
             ?: fallback.dobBsIso.takeIf { it.isNotBlank() }
+            ?: parsed.detectedDobAd?.takeIf { it.isNotBlank() }?.let { NepaliCalendar.adIsoToBs(it)?.toIsoString() }
+            ?: fallback.dobAdIso.takeIf { it.isNotBlank() }?.let { NepaliCalendar.adIsoToBs(it)?.toIsoString() }
         val dobBsNepali = dobBsAscii?.let { NepaliCalendar.toNepaliDigits(it) }
+        val dobAdFallback = parsed.detectedDobAd?.takeIf { it.isNotBlank() }
+            ?: fallback.dobAdIso.takeIf { it.isNotBlank() }
 
         // Preserve already-formatted place lines cleanly WITHOUT corrupting "न.पा.-४" via raw regex!
         val existingBirthPlace = if (alreadyFormatted) {
@@ -268,10 +293,11 @@ object CitizenshipCardFormatter {
         val spouseName = parsed.detectedSpouseName?.takeIf { it.isNotBlank() } ?: fallback.spouseName.takeIf { it.isNotBlank() }
 
         val meaningfulCount = listOfNotNull(
-            citNoNepali, holderName, dobBsNepali,
-            permAddress.takeIf { it.isNotBlank() }, fatherName
+            citNoNepali, holderName, dobBsNepali ?: dobAdFallback,
+            permAddress.takeIf { it.isNotBlank() }, fatherName, motherName, birthPlace
         ).size
-        if (meaningfulCount < 2) return cleaned
+        if (!forceFormat && meaningfulCount < 2) return cleaned
+        if (forceFormat && meaningfulCount == 0 && cleaned.isBlank()) return ""
 
         return buildString {
             val headerParts = listOfNotNull(
@@ -298,6 +324,8 @@ object CitizenshipCardFormatter {
             }
             if (!dobBsNepali.isNullOrBlank()) {
                 appendLine("जन्म मिति: $dobBsNepali (वि.सं.)")
+            } else if (!dobAdFallback.isNullOrBlank()) {
+                appendLine("जन्म मिति: $dobAdFallback (AD)")
             }
             if (!birthPlace.isNullOrBlank()) {
                 appendLine("जन्मस्थान: $birthPlace")
@@ -314,6 +342,11 @@ object CitizenshipCardFormatter {
             if (!spouseName.isNullOrBlank()) {
                 appendLine("पति/पत्नीको नाम, थर: $spouseName")
             }
+            if (meaningfulCount == 0 && cleaned.isNotBlank()) {
+                lines.filterNot {
+                    it.contains("नेपाल सरकार") || it.contains("गृह मन्त्रालय") || it.contains("नेपाली नागरिकताको प्रमाणपत्र")
+                }.take(6).forEach { appendLine(it) }
+            }
         }.trim()
     }
 
@@ -322,7 +355,8 @@ object CitizenshipCardFormatter {
      */
     fun formatBackCompact(
         rawText: String,
-        fallback: CitizenshipFallbackContext = CitizenshipFallbackContext()
+        fallback: CitizenshipFallbackContext = CitizenshipFallbackContext(),
+        forceFormat: Boolean = false
     ): String {
         val trimmed = rawText.trim()
         val alreadyFormatted = trimmed.startsWith("Nepal Citizenship Certificate (Back)")
@@ -375,12 +409,19 @@ object CitizenshipCardFormatter {
             ?: fallback.docNumber.takeIf { it.isNotBlank() }
         val fullName = parsed.detectedName?.takeIf { it.isNotBlank() }
             ?: fallback.holderNameEn.takeIf { it.isNotBlank() }
+            ?: fallback.holderNameNe.takeIf { it.isNotBlank() }
         val sex = parsed.detectedGender?.takeIf { it.isNotBlank() }
             ?: fallback.gender.takeIf { it.isNotBlank() }
         val dobAd = parsed.detectedDobAd?.takeIf { it.isNotBlank() }
-            ?: parsed.detectedDob?.takeIf { it.isNotBlank() }
             ?: fallback.dobAdIso.takeIf { it.isNotBlank() }
-        val birthPlace = parsed.detectedBirthPlace
+            ?: parsed.detectedDobBs?.takeIf { it.isNotBlank() }?.let {
+                com.example.util.BsDate.parseOrNull(it)?.let { bs -> NepaliCalendar.bsToAdIso(bs) }
+            }
+            ?: fallback.dobBsIso.takeIf { it.isNotBlank() }?.let {
+                com.example.util.BsDate.parseOrNull(it)?.let { bs -> NepaliCalendar.bsToAdIso(bs) }
+            }
+            ?: parsed.detectedDob?.takeIf { it.isNotBlank() }
+        val birthPlace = (parsed.detectedBirthPlace ?: fallback.birthPlace.takeIf { it.isNotBlank() })
             ?.let { cleanEnglishAddressArtifacts(it) }
             ?.takeIf { it.isNotBlank() }
         val rawAddr = parsed.detectedAddress?.takeIf { it.isNotBlank() }
@@ -388,9 +429,11 @@ object CitizenshipCardFormatter {
         val address = rawAddr?.let { cleanEnglishAddressArtifacts(it) }?.takeIf { it.isNotBlank() }
         val issueDate = parsed.detectedIssueDate?.takeIf { it.isNotBlank() }
             ?: fallback.issueDateBsIso.takeIf { it.isNotBlank() }
+            ?: fallback.issueDateAdIso.takeIf { it.isNotBlank() }
 
-        val meaningfulCount = listOfNotNull(citNo, fullName, dobAd, address, issueDate).size
-        if (meaningfulCount < 2) return cleaned
+        val meaningfulCount = listOfNotNull(citNo, fullName, dobAd, address, issueDate, officerName).size
+        if (!forceFormat && meaningfulCount < 2) return cleaned
+        if (forceFormat && meaningfulCount == 0 && cleaned.isBlank()) return ""
 
         return buildString {
             appendLine("Nepal Citizenship Certificate (Back)")
@@ -415,11 +458,17 @@ object CitizenshipCardFormatter {
             }
             if (!issueDate.isNullOrBlank()) {
                 val neDate = NepaliCalendar.toNepaliDigits(issueDate)
-                appendLine("जारी मिति (Issue Date): $neDate ($issueDate BS)")
+                val suffix = if (issueDate.substringBefore("-").toIntOrNull()?.let { it >= 2040 } == true) " BS" else ""
+                appendLine("जारी मिति (Issue Date): $neDate ($issueDate$suffix)")
             }
             if (!officerName.isNullOrBlank()) {
                 val off = if (!officerRank.isNullOrBlank()) "$officerName ($officerRank)" else officerName
                 appendLine("अधिकारी: $off")
+            }
+            if (meaningfulCount == 0 && cleaned.isNotBlank()) {
+                lines.filterNot {
+                    it.contains("Nepal Citizenship Certificate") || it.contains("नेपाल सरकार")
+                }.take(6).forEach { appendLine(it) }
             }
         }.trim()
     }

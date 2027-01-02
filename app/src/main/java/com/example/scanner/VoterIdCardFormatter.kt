@@ -37,10 +37,12 @@ object VoterIdCardFormatter {
 
     fun formatFrontCompact(
         rawText: String,
-        fallback: CitizenshipFallbackContext = CitizenshipFallbackContext()
+        fallback: CitizenshipFallbackContext = CitizenshipFallbackContext(),
+        forceFormat: Boolean = false
     ): String {
         val trimmed = rawText.trim()
-        val alreadyFormatted = trimmed.startsWith("निर्वाचन आयोग, नेपाल")
+        val alreadyFormatted = trimmed.startsWith("निर्वाचन आयोग, नेपाल") &&
+            trimmed.contains("मतदाता परिचयपत्र") && !trimmed.contains("(पछाडि)")
         if (alreadyFormatted && fallback == CitizenshipFallbackContext()) return trimmed
 
         val cleaned = if (alreadyFormatted) trimmed else OfflineOcrEngine.cleanOcrOutput(trimmed, allowLatin = true)
@@ -53,10 +55,11 @@ object VoterIdCardFormatter {
         val voterNoAscii = parsed.detectedVoterIdNumber?.takeIf { it.isNotBlank() }
             ?: fallback.docNumber.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
             ?: parsed.documentNumber?.takeIf { it.isNotBlank() && !it.contains("-") && !it.contains("/") }
+            ?: fallback.docNumber.takeIf { it.isNotBlank() }
         val voterNoNepali = voterNoAscii?.let { NepaliCalendar.toNepaliDigits(it) }
 
-        val citNoAscii = parsed.detectedCitizenshipNumber?.takeIf { it.isNotBlank() }
-            ?: fallback.citizenshipNumber.takeIf { it.isNotBlank() }?.let { NepaliCalendar.toAsciiDigits(it) }
+        val citNoAscii = parsed.detectedCitizenshipNumber?.takeIf { it.isNotBlank() && it != voterNoAscii }
+            ?: fallback.citizenshipNumber.takeIf { it.isNotBlank() && it != voterNoAscii }?.let { NepaliCalendar.toAsciiDigits(it) }
         val citNoNepali = citNoAscii?.let { NepaliCalendar.toNepaliDigits(it) }
 
         val holderName = parsed.detectedNameNe?.takeIf { it.isNotBlank() }
@@ -79,7 +82,11 @@ object VoterIdCardFormatter {
 
         val dobBsAscii = parsed.detectedDobBs?.takeIf { it.isNotBlank() }
             ?: fallback.dobBsIso.takeIf { it.isNotBlank() }
+            ?: parsed.detectedDobAd?.takeIf { it.isNotBlank() }?.let { NepaliCalendar.adIsoToBs(it)?.toIsoString() }
+            ?: fallback.dobAdIso.takeIf { it.isNotBlank() }?.let { NepaliCalendar.adIsoToBs(it)?.toIsoString() }
         val dobBsNepali = dobBsAscii?.let { NepaliCalendar.toNepaliDigits(it) }
+        val dobAdFallback = parsed.detectedDobAd?.takeIf { it.isNotBlank() }
+            ?: fallback.dobAdIso.takeIf { it.isNotBlank() }
 
         val ageNepali = if (dobBsNepali == null) {
             Regex("""उमेर\s*[:ः.]?\s*(\d{1,3})""").find(joinedAscii)?.groupValues?.get(1)
@@ -121,10 +128,11 @@ object VoterIdCardFormatter {
         }
 
         val meaningfulCount = listOfNotNull(
-            voterNoNepali, holderName, dobBsNepali ?: ageNepali,
+            voterNoNepali, holderName, dobBsNepali ?: dobAdFallback ?: ageNepali,
             citNoNepali, address, pollingCenter, fatherName
         ).size
-        if (meaningfulCount < 2) return cleaned
+        if (!forceFormat && meaningfulCount < 2) return cleaned
+        if (forceFormat && meaningfulCount == 0 && cleaned.isBlank()) return ""
 
         return buildString {
             val headerParts = listOfNotNull(
@@ -152,6 +160,8 @@ object VoterIdCardFormatter {
             }
             if (!dobBsNepali.isNullOrBlank()) {
                 appendLine("जन्म मिति: $dobBsNepali (वि.सं.)")
+            } else if (!dobAdFallback.isNullOrBlank()) {
+                appendLine("जन्म मिति: $dobAdFallback (AD)")
             } else if (!ageNepali.isNullOrBlank()) {
                 appendLine("उमेर: $ageNepali")
             }
@@ -175,12 +185,18 @@ object VoterIdCardFormatter {
             if (!pollingCenter.isNullOrBlank()) {
                 appendLine("मतदान केन्द्र: $pollingCenter")
             }
+            if (meaningfulCount == 0 && cleaned.isNotBlank()) {
+                lines.filterNot { it.contains("निर्वाचन आयोग") || it == "मतदाता परिचयपत्र" }.take(6).forEach {
+                    appendLine(it)
+                }
+            }
         }.trim()
     }
 
     fun formatBackCompact(
         rawText: String,
-        fallback: CitizenshipFallbackContext = CitizenshipFallbackContext()
+        fallback: CitizenshipFallbackContext = CitizenshipFallbackContext(),
+        forceFormat: Boolean = false
     ): String {
         val trimmed = rawText.trim()
         val alreadyFormatted = trimmed.startsWith("मतदाता परिचयपत्र (पछाडि)") ||
@@ -193,17 +209,20 @@ object VoterIdCardFormatter {
 
         val voterNo = parsed.detectedVoterIdNumber?.takeIf { it.isNotBlank() }
             ?: fallback.docNumber.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
-        val citNo = parsed.detectedCitizenshipNumber?.takeIf { it.isNotBlank() }
-            ?: fallback.citizenshipNumber.takeIf { it.isNotBlank() }
+            ?: fallback.docNumber.takeIf { it.isNotBlank() }
+        val citNo = parsed.detectedCitizenshipNumber?.takeIf { it.isNotBlank() && it != voterNo }
+            ?: fallback.citizenshipNumber.takeIf { it.isNotBlank() && it != voterNo }
         val pollingCenter = parsed.detectedPollingCenter?.takeIf { it.isNotBlank() }
             ?: fallback.pollingCenter.takeIf { it.isNotBlank() }
         val address = parsed.detectedAddress?.takeIf { it.isNotBlank() }
             ?: fallback.address.takeIf { it.isNotBlank() }
         val issueDate = parsed.detectedIssueDate?.takeIf { it.isNotBlank() }
             ?: fallback.issueDateBsIso.takeIf { it.isNotBlank() }
+            ?: fallback.issueDateAdIso.takeIf { it.isNotBlank() }
 
         val meaningfulCount = listOfNotNull(voterNo, citNo, pollingCenter, address, issueDate).size
-        if (meaningfulCount < 1) return cleaned
+        if (!forceFormat && meaningfulCount < 1) return cleaned
+        if (forceFormat && meaningfulCount == 0 && cleaned.isBlank()) return ""
 
         return buildString {
             appendLine("मतदाता परिचयपत्र (पछाडि)")
@@ -221,6 +240,11 @@ object VoterIdCardFormatter {
             }
             if (!issueDate.isNullOrBlank()) {
                 appendLine("जारी मिति: ${NepaliCalendar.toNepaliDigits(issueDate)} ($issueDate)")
+            }
+            if (meaningfulCount == 0 && cleaned.isNotBlank()) {
+                lines.filterNot { it.contains("निर्वाचन आयोग") || it.contains("मतदाता परिचयपत्र") }.take(6).forEach {
+                    appendLine(it)
+                }
             }
         }.trim()
     }

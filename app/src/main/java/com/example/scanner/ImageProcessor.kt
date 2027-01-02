@@ -55,6 +55,7 @@ object ImageProcessor {
                 context.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, boundsOpts)
                 }
+                if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return@withContext null
                 var sampleSize = 1
                 while (max(boundsOpts.outWidth, boundsOpts.outHeight) / sampleSize > maxDimension) {
                     sampleSize *= 2
@@ -64,12 +65,14 @@ object ImageProcessor {
                     BitmapFactory.decodeStream(it, null, decodeOpts)
                 } ?: return@withContext null
 
-                val orientation = context.contentResolver.openInputStream(uri)?.use {
-                    ExifInterface(it).getAttributeInt(
-                        ExifInterface.TAG_ORIENTATION,
-                        ExifInterface.ORIENTATION_NORMAL
-                    )
-                } ?: ExifInterface.ORIENTATION_NORMAL
+                val orientation = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use {
+                        ExifInterface(it).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL
+                        )
+                    }
+                }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
 
                 val degrees = when (orientation) {
                     ExifInterface.ORIENTATION_ROTATE_90 -> 90f
@@ -78,45 +81,64 @@ object ImageProcessor {
                     else -> 0f
                 }
                 if (degrees == 0f) raw else rotateBitmap(raw, degrees)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 null
             }
         }
 
-    suspend fun loadBitmapFromFile(path: String, maxDimension: Int = 2200): Bitmap? =
+    suspend fun loadBitmapFromFile(path: String, maxDimension: Int = 1800): Bitmap? =
         withContext(Dispatchers.IO) {
             try {
                 val file = File(path)
-                if (!file.exists()) return@withContext null
+                if (!file.exists() || !file.isFile || file.length() <= 0L) return@withContext null
                 val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(path, boundsOpts)
+                if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return@withContext null
                 var sampleSize = 1
                 while (max(boundsOpts.outWidth, boundsOpts.outHeight) / sampleSize > maxDimension) {
                     sampleSize *= 2
                 }
                 val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-                BitmapFactory.decodeFile(path, decodeOpts)
-            } catch (_: Exception) {
+                try {
+                    BitmapFactory.decodeFile(path, decodeOpts)
+                } catch (_: OutOfMemoryError) {
+                    // Retry with half resolution and RGB_565 on low-memory devices
+                    val retryOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize * 2
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                    BitmapFactory.decodeFile(path, retryOpts)
+                }
+            } catch (_: Throwable) {
                 null
             }
         }
 
     fun rotateBitmap(source: Bitmap, degrees: Float): Bitmap {
-        if (degrees == 0f) return source
-        val matrix = Matrix().apply { postRotate(degrees) }
-        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        if (degrees == 0f || source.isRecycled) return source
+        return try {
+            val matrix = Matrix().apply { postRotate(degrees) }
+            Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        } catch (_: Throwable) {
+            source
+        }
     }
 
     fun scaleDownForPreview(source: Bitmap, maxDimension: Int = 960): Bitmap {
+        if (source.isRecycled || source.width <= 0 || source.height <= 0) return source
         val longest = max(source.width, source.height)
         if (longest <= maxDimension) return source
-        val scale = maxDimension.toFloat() / longest
-        return Bitmap.createScaledBitmap(
-            source,
-            max(1, (source.width * scale).toInt()),
-            max(1, (source.height * scale).toInt()),
-            true
-        )
+        return try {
+            val scale = maxDimension.toFloat() / longest
+            Bitmap.createScaledBitmap(
+                source,
+                max(1, (source.width * scale).toInt()),
+                max(1, (source.height * scale).toInt()),
+                true
+            )
+        } catch (_: Throwable) {
+            source
+        }
     }
 
     /**
@@ -125,54 +147,68 @@ object ImageProcessor {
      * Optimized with a compact 640px probe and early-exit when upright text is already clear.
      */
     suspend fun autoOrientAndDeskew(source: Bitmap): Pair<Bitmap, Float> = withContext(Dispatchers.Default) {
-        val probe = scaleDownForPreview(source, maxDimension = 640)
+        if (source.isRecycled || source.width < 32 || source.height < 32) return@withContext source to 0f
+        var probe: Bitmap? = null
+        try {
+            probe = scaleDownForPreview(source, maxDimension = 640)
 
-        var bestDeg = 0f
-        var bestText = OfflineOcrEngine.recognizeLatinStructured(probe)
-        var bestScore = OfflineOcrEngine.scoreReadability(bestText)
+            var bestDeg = 0f
+            var bestText = OfflineOcrEngine.recognizeLatinStructured(probe)
+            var bestScore = OfflineOcrEngine.scoreReadability(bestText)
 
-        // Fast path: if 0° is already clearly upright, skip extra ML Kit rotations completely!
-        if (bestScore < 120) {
-            val candidates = listOf(90f, 180f, 270f)
-            for (deg in candidates) {
-                val rotatedProbe = rotateBitmap(probe, deg)
-                val res = OfflineOcrEngine.recognizeLatinStructured(rotatedProbe)
-                val score = OfflineOcrEngine.scoreReadability(res)
-                if (score > bestScore + 25) {
-                    bestScore = score
-                    bestDeg = deg
-                    bestText = res
+            // Fast path: if 0° is already clearly upright, skip extra ML Kit rotations completely!
+            if (bestScore < 120) {
+                val candidates = listOf(90f, 180f, 270f)
+                for (deg in candidates) {
+                    val rotatedProbe = rotateBitmap(probe, deg)
+                    val res = OfflineOcrEngine.recognizeLatinStructured(rotatedProbe)
+                    val score = OfflineOcrEngine.scoreReadability(res)
+                    if (score > bestScore + 25) {
+                        bestScore = score
+                        bestDeg = deg
+                        bestText = res
+                    }
+                    if (rotatedProbe !== probe && !rotatedProbe.isRecycled) rotatedProbe.recycle()
+                    if (bestScore >= 160) break
                 }
-                if (rotatedProbe !== probe) rotatedProbe.recycle()
-                if (bestScore >= 160) break
             }
+
+            var working = if (bestDeg != 0f) rotateBitmap(source, bestDeg) else source
+
+            // Fine skew straightening (e.g., phone held at 5°–15° tilt)
+            val skew = bestText?.let { OfflineOcrEngine.estimateSkewAngleDegrees(it) }
+            if (skew != null && abs(skew) in 1.2f..20f) {
+                val deskewed = deskewBitmap(working, -skew)
+                if (working !== source && deskewed !== working && !working.isRecycled) working.recycle()
+                working = deskewed
+            }
+
+            working to bestDeg
+        } catch (_: Throwable) {
+            source to 0f
+        } finally {
+            if (probe != null && probe !== source && !probe.isRecycled) probe.recycle()
         }
-
-        var working = if (bestDeg != 0f) rotateBitmap(source, bestDeg) else source
-
-        // Fine skew straightening (e.g., phone held at 5°–15° tilt)
-        val skew = bestText?.let { OfflineOcrEngine.estimateSkewAngleDegrees(it) }
-        if (skew != null && abs(skew) in 1.2f..20f) {
-            working = deskewBitmap(working, -skew)
-        }
-
-        if (probe !== source) probe.recycle()
-        working to bestDeg
     }
 
     private fun deskewBitmap(source: Bitmap, angleDegrees: Float): Bitmap {
-        val matrix = Matrix().apply { postRotate(angleDegrees) }
-        val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
-        // Crop tiny dark triangle borders left by mild rotation
-        val rad = Math.toRadians(abs(angleDegrees).toDouble())
-        val insetFrac = (kotlin.math.sin(rad) * 0.42).toFloat().coerceIn(0.01f, 0.08f)
-        val x = (rotated.width * insetFrac).toInt()
-        val y = (rotated.height * insetFrac).toInt()
-        val w = (rotated.width - x * 2).coerceAtLeast(10)
-        val h = (rotated.height - y * 2).coerceAtLeast(10)
-        val out = Bitmap.createBitmap(rotated, x, y, w, h)
-        if (out !== rotated) rotated.recycle()
-        return out
+        if (source.isRecycled || source.width < 20 || source.height < 20) return source
+        return try {
+            val matrix = Matrix().apply { postRotate(angleDegrees) }
+            val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+            // Crop tiny dark triangle borders left by mild rotation
+            val rad = Math.toRadians(abs(angleDegrees).toDouble())
+            val insetFrac = (kotlin.math.sin(rad) * 0.42).toFloat().coerceIn(0.01f, 0.08f)
+            val x = (rotated.width * insetFrac).toInt().coerceIn(0, max(0, rotated.width - 10))
+            val y = (rotated.height * insetFrac).toInt().coerceIn(0, max(0, rotated.height - 10))
+            val w = (rotated.width - x * 2).coerceIn(10, rotated.width - x)
+            val h = (rotated.height - y * 2).coerceIn(10, rotated.height - y)
+            val out = Bitmap.createBitmap(rotated, x, y, w, h)
+            if (out !== rotated && !rotated.isRecycled) rotated.recycle()
+            out
+        } catch (_: Throwable) {
+            source
+        }
     }
 
     /**
@@ -185,36 +221,43 @@ object ImageProcessor {
         source: Bitmap,
         filterMode: ScanFilterMode = ScanFilterMode.MAGIC_COLOR
     ): AutoScanResult = withContext(Dispatchers.Default) {
-        // Step 1: Try perspective quad crop first while dark background borders are visible
-        val quad = detectDocumentQuad(source)
-        val warped = if (quad != null) warpPerspective(source, quad) else null
-        val base = warped ?: source
+        if (source.isRecycled || source.width < 20 || source.height < 20) {
+            return@withContext AutoScanResult(bitmap = source, rotatedDegrees = 0f, perspectiveWarped = false)
+        }
+        try {
+            // Step 1: Try perspective quad crop first while dark background borders are visible
+            val quad = detectDocumentQuad(source)
+            val warped = if (quad != null) warpPerspective(source, quad) else null
+            val base = warped ?: source
 
-        // Step 2: Auto-orient upright & straighten text skew
-        val (oriented, deg) = autoOrientAndDeskew(base)
-        if (warped != null && warped !== oriented && warped !== source) warped.recycle()
+            // Step 2: Auto-orient upright & straighten text skew
+            val (oriented, deg) = autoOrientAndDeskew(base)
+            if (warped != null && warped !== oriented && warped !== source && !warped.isRecycled) warped.recycle()
 
-        // Step 3: If quad warp wasn't confident, apply gentle safe bounds crop
-        val finalCropped = if (warped == null) {
-            val bounds = detectDocumentBounds(oriented)
-            val x = (bounds.leftFraction * oriented.width).toInt().coerceIn(0, oriented.width - 10)
-            val y = (bounds.topFraction * oriented.height).toInt().coerceIn(0, oriented.height - 10)
-            val w = ((bounds.rightFraction - bounds.leftFraction) * oriented.width).toInt().coerceIn(10, oriented.width - x)
-            val h = ((bounds.bottomFraction - bounds.topFraction) * oriented.height).toInt().coerceIn(10, oriented.height - y)
-            if (x > 0 || y > 0 || w < oriented.width || h < oriented.height) {
-                Bitmap.createBitmap(oriented, x, y, w, h)
+            // Step 3: If quad warp wasn't confident, apply gentle safe bounds crop
+            val finalCropped = if (warped == null && oriented.width >= 20 && oriented.height >= 20) {
+                val bounds = detectDocumentBounds(oriented)
+                val x = (bounds.leftFraction * oriented.width).toInt().coerceIn(0, max(0, oriented.width - 10))
+                val y = (bounds.topFraction * oriented.height).toInt().coerceIn(0, max(0, oriented.height - 10))
+                val w = ((bounds.rightFraction - bounds.leftFraction) * oriented.width).toInt().coerceIn(10, oriented.width - x)
+                val h = ((bounds.bottomFraction - bounds.topFraction) * oriented.height).toInt().coerceIn(10, oriented.height - y)
+                if (x > 0 || y > 0 || w < oriented.width || h < oriented.height) {
+                    runCatching { Bitmap.createBitmap(oriented, x, y, w, h) }.getOrDefault(oriented)
+                } else oriented
             } else oriented
-        } else oriented
 
-        val enhanced = applyFilter(finalCropped, brightness = 0f, contrast = 1.05f, filterMode = filterMode)
-        if (finalCropped !== oriented && finalCropped !== enhanced && finalCropped !== source) finalCropped.recycle()
-        if (oriented !== enhanced && oriented !== source) oriented.recycle()
+            val enhanced = applyFilter(finalCropped, brightness = 0f, contrast = 1.05f, filterMode = filterMode)
+            if (finalCropped !== oriented && finalCropped !== enhanced && finalCropped !== source && !finalCropped.isRecycled) finalCropped.recycle()
+            if (oriented !== enhanced && oriented !== source && !oriented.isRecycled) oriented.recycle()
 
-        AutoScanResult(
-            bitmap = enhanced,
-            rotatedDegrees = deg,
-            perspectiveWarped = warped != null
-        )
+            AutoScanResult(
+                bitmap = enhanced,
+                rotatedDegrees = deg,
+                perspectiveWarped = warped != null
+            )
+        } catch (_: Throwable) {
+            AutoScanResult(bitmap = source, rotatedDegrees = 0f, perspectiveWarped = false)
+        }
     }
 
     /**
@@ -228,11 +271,18 @@ object ImageProcessor {
         filterMode: ScanFilterMode = ScanFilterMode.MAGIC_COLOR
     ): String? = withContext(Dispatchers.IO) {
         val loaded = loadCorrectedBitmap(context, uri, maxDimension = 1800) ?: return@withContext null
-        val scanned = runAutoScan(loaded, filterMode = filterMode)
-        val savedPath = saveBitmapHdJpeg(scanned.bitmap, targetFile, quality = 94)
-        if (scanned.bitmap !== loaded) scanned.bitmap.recycle()
-        loaded.recycle()
-        savedPath
+        try {
+            val scanned = runAutoScan(loaded, filterMode = filterMode)
+            try {
+                saveBitmapHdJpeg(scanned.bitmap, targetFile, quality = 94)
+            } finally {
+                if (scanned.bitmap !== loaded && !scanned.bitmap.isRecycled) scanned.bitmap.recycle()
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (!loaded.isRecycled) loaded.recycle()
+        }
     }
 
     /**
@@ -240,12 +290,17 @@ object ImageProcessor {
      * and returns its 4 corners in [TL, TR, BR, BL] normalized image coordinates.
      */
     fun detectDocumentQuad(source: Bitmap): Array<PointF>? {
+        if (source.isRecycled || source.width < 20 || source.height < 20) return null
         val w = 160
-        val h = max(1, (source.height.toFloat() / source.width * w).toInt())
-        val small = Bitmap.createScaledBitmap(source, w, h, true)
+        val h = max(8, (source.height.toFloat() / source.width * w).toInt())
+        val small = try {
+            Bitmap.createScaledBitmap(source, w, h, true)
+        } catch (_: Throwable) {
+            return null
+        }
         val pixels = IntArray(w * h)
         small.getPixels(pixels, 0, w, 0, 0, w, h)
-        small.recycle()
+        if (small !== source && !small.isRecycled) small.recycle()
 
         fun luma(x: Int, y: Int): Int {
             val c = pixels[y * w + x]
@@ -348,55 +403,60 @@ object ImageProcessor {
             canvas.drawColor(Color.WHITE)
             canvas.drawBitmap(source, matrix, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
             out
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
 
     fun detectDocumentBounds(source: Bitmap): CropBounds {
-        val w = 160
-        val h = max(1, (source.height.toFloat() / source.width * w).toInt())
-        val small = Bitmap.createScaledBitmap(source, w, h, true)
-        val pixels = IntArray(w * h)
-        small.getPixels(pixels, 0, w, 0, 0, w, h)
+        if (source.isRecycled || source.width < 20 || source.height < 20) return CropBounds()
+        return try {
+            val w = 160
+            val h = max(8, (source.height.toFloat() / source.width * w).toInt())
+            val small = Bitmap.createScaledBitmap(source, w, h, true)
+            val pixels = IntArray(w * h)
+            small.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        fun luma(x: Int, y: Int): Int {
-            val c = pixels[y * w + x]
-            return (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
-        }
+            fun luma(x: Int, y: Int): Int {
+                val c = pixels[y * w + x]
+                return (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
+            }
 
-        val rowEnergy = IntArray(h)
-        val colEnergy = IntArray(w)
-        for (y in 1 until h - 1) {
-            for (x in 1 until w - 1) {
-                val gx = abs(luma(x + 1, y) - luma(x - 1, y))
-                val gy = abs(luma(x, y + 1) - luma(x, y - 1))
-                if (gx + gy > 36) {
-                    rowEnergy[y]++
-                    colEnergy[x]++
+            val rowEnergy = IntArray(h)
+            val colEnergy = IntArray(w)
+            for (y in 1 until h - 1) {
+                for (x in 1 until w - 1) {
+                    val gx = abs(luma(x + 1, y) - luma(x - 1, y))
+                    val gy = abs(luma(x, y + 1) - luma(x, y - 1))
+                    if (gx + gy > 36) {
+                        rowEnergy[y]++
+                        colEnergy[x]++
+                    }
                 }
             }
+
+            val rowThreshold = max(6, w / 14)
+            val colThreshold = max(6, h / 14)
+
+            var top = 0
+            while (top < h / 3 && rowEnergy[top] < rowThreshold) top++
+            var bottom = h - 1
+            while (bottom > h * 2 / 3 && rowEnergy[bottom] < rowThreshold) bottom--
+            var left = 0
+            while (left < w / 3 && colEnergy[left] < colThreshold) left++
+            var right = w - 1
+            while (right > w * 2 / 3 && colEnergy[right] < colThreshold) right--
+
+            if (small !== source && !small.isRecycled) small.recycle()
+
+            val l = (left.toFloat() / w).coerceIn(0f, 0.25f)
+            val t = (top.toFloat() / h).coerceIn(0f, 0.25f)
+            val r = ((right + 1).toFloat() / w).coerceIn(0.75f, 1f)
+            val b = ((bottom + 1).toFloat() / h).coerceIn(0.75f, 1f)
+            if ((r - l) > 0.55f && (b - t) > 0.55f) CropBounds(l, t, r, b) else CropBounds()
+        } catch (_: Throwable) {
+            CropBounds()
         }
-
-        val rowThreshold = max(6, w / 14)
-        val colThreshold = max(6, h / 14)
-
-        var top = 0
-        while (top < h / 3 && rowEnergy[top] < rowThreshold) top++
-        var bottom = h - 1
-        while (bottom > h * 2 / 3 && rowEnergy[bottom] < rowThreshold) bottom--
-        var left = 0
-        while (left < w / 3 && colEnergy[left] < colThreshold) left++
-        var right = w - 1
-        while (right > w * 2 / 3 && colEnergy[right] < colThreshold) right--
-
-        small.recycle()
-
-        val l = (left.toFloat() / w).coerceIn(0f, 0.25f)
-        val t = (top.toFloat() / h).coerceIn(0f, 0.25f)
-        val r = ((right + 1).toFloat() / w).coerceIn(0.75f, 1f)
-        val b = ((bottom + 1).toFloat() / h).coerceIn(0.75f, 1f)
-        return if ((r - l) > 0.55f && (b - t) > 0.55f) CropBounds(l, t, r, b) else CropBounds()
     }
 
     suspend fun applyEditsAsync(
@@ -418,14 +478,19 @@ object ImageProcessor {
         autoEnhance: Boolean,
         filterMode: ScanFilterMode = if (autoEnhance) ScanFilterMode.MAGIC_COLOR else ScanFilterMode.ORIGINAL
     ): Bitmap {
-        val x = (crop.leftFraction * source.width).toInt().coerceIn(0, source.width - 10)
-        val y = (crop.topFraction * source.height).toInt().coerceIn(0, source.height - 10)
-        val w = ((crop.rightFraction - crop.leftFraction) * source.width).toInt().coerceIn(10, source.width - x)
-        val h = ((crop.bottomFraction - crop.topFraction) * source.height).toInt().coerceIn(10, source.height - y)
-        val cropped = Bitmap.createBitmap(source, x, y, w, h)
-        val result = applyFilter(cropped, brightness, contrast, filterMode)
-        if (cropped !== result && cropped !== source) cropped.recycle()
-        return result
+        if (source.isRecycled || source.width < 12 || source.height < 12) return source
+        return try {
+            val x = (crop.leftFraction * source.width).toInt().coerceIn(0, max(0, source.width - 10))
+            val y = (crop.topFraction * source.height).toInt().coerceIn(0, max(0, source.height - 10))
+            val w = ((crop.rightFraction - crop.leftFraction) * source.width).toInt().coerceIn(10, source.width - x)
+            val h = ((crop.bottomFraction - crop.topFraction) * source.height).toInt().coerceIn(10, source.height - y)
+            val cropped = Bitmap.createBitmap(source, x, y, w, h)
+            val result = applyFilter(cropped, brightness, contrast, filterMode)
+            if (cropped !== result && cropped !== source && !cropped.isRecycled) cropped.recycle()
+            result
+        } catch (_: Throwable) {
+            source
+        }
     }
 
     /**
@@ -441,20 +506,24 @@ object ImageProcessor {
         contrast: Float,
         filterMode: ScanFilterMode
     ): Bitmap {
-        return when (filterMode) {
-            ScanFilterMode.ORIGINAL -> applyColorMatrix(source, brightness, contrast, saturation = 1f)
-            ScanFilterMode.MAGIC_COLOR -> {
-                val flattened = removeShadowsMagicColor(source)
-                val out = applyColorMatrix(flattened, brightness + 6f, (contrast * 1.16f).coerceIn(0.6f, 2.2f), saturation = 1.06f)
-                if (flattened !== out && flattened !== source) flattened.recycle()
-                out
+        return try {
+            when (filterMode) {
+                ScanFilterMode.ORIGINAL -> applyColorMatrix(source, brightness, contrast, saturation = 1f)
+                ScanFilterMode.MAGIC_COLOR -> {
+                    val flattened = removeShadowsMagicColor(source)
+                    val out = applyColorMatrix(flattened, brightness + 6f, (contrast * 1.16f).coerceIn(0.6f, 2.2f), saturation = 1.06f)
+                    if (flattened !== out && flattened !== source && !flattened.isRecycled) flattened.recycle()
+                    out
+                }
+                ScanFilterMode.BLACK_AND_WHITE -> {
+                    val flattened = removeShadowsMagicColor(source)
+                    val out = applyColorMatrix(flattened, brightness + 16f, (contrast * 1.75f).coerceIn(1.2f, 2.6f), saturation = 0f)
+                    if (flattened !== out && flattened !== source && !flattened.isRecycled) flattened.recycle()
+                    out
+                }
             }
-            ScanFilterMode.BLACK_AND_WHITE -> {
-                val flattened = removeShadowsMagicColor(source)
-                val out = applyColorMatrix(flattened, brightness + 16f, (contrast * 1.75f).coerceIn(1.2f, 2.6f), saturation = 0f)
-                if (flattened !== out && flattened !== source) flattened.recycle()
-                out
-            }
+        } catch (_: Throwable) {
+            source
         }
     }
 
@@ -464,24 +533,28 @@ object ImageProcessor {
         contrast: Float,
         saturation: Float
     ): Bitmap {
-        val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val translate = (-.5f * contrast + .5f) * 255f + brightness
-        val cm = ColorMatrix(
-            floatArrayOf(
-                contrast, 0f, 0f, 0f, translate,
-                0f, contrast, 0f, 0f, translate,
-                0f, 0f, contrast, 0f, translate,
-                0f, 0f, 0f, 1f, 0f
+        return try {
+            val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val translate = (-.5f * contrast + .5f) * 255f + brightness
+            val cm = ColorMatrix(
+                floatArrayOf(
+                    contrast, 0f, 0f, 0f, translate,
+                    0f, contrast, 0f, 0f, translate,
+                    0f, 0f, contrast, 0f, translate,
+                    0f, 0f, 0f, 1f, 0f
+                )
             )
-        )
-        if (saturation != 1f) {
-            val sat = ColorMatrix().apply { setSaturation(saturation) }
-            cm.postConcat(sat)
+            if (saturation != 1f) {
+                val sat = ColorMatrix().apply { setSaturation(saturation) }
+                cm.postConcat(sat)
+            }
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(cm) }
+            canvas.drawBitmap(source, 0f, 0f, paint)
+            out
+        } catch (_: Throwable) {
+            source
         }
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(cm) }
-        canvas.drawBitmap(source, 0f, 0f, paint)
-        return out
     }
 
     /**
@@ -583,7 +656,7 @@ object ImageProcessor {
             }
 
             Bitmap.createBitmap(allPixels, w, h, Bitmap.Config.ARGB_8888)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             source
         }
     }
@@ -607,79 +680,87 @@ object ImageProcessor {
         ocrText: String
     ): File = withContext(Dispatchers.IO) {
         val pdf = PdfDocument()
-        val pageWidth = 595
-        val pageHeight = 842
-        val margin = 36
+        try {
+            val pageWidth = 595
+            val pageHeight = 842
+            val margin = 36
 
-        val titlePaint = Paint().apply {
-            color = Color.parseColor("#B71C1C")
-            textSize = 18f
-            isFakeBoldText = true
-            isAntiAlias = true
-        }
-        val subPaint = Paint().apply {
-            color = Color.parseColor("#424242")
-            textSize = 11f
-            isAntiAlias = true
-        }
-
-        val imagePaths = listOfNotNull(
-            frontPath?.let { "Front Side" to it },
-            backPath?.let { "Back Side" to it }
-        )
-
-        if (imagePaths.isEmpty()) {
-            val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, 1).create()
-            val page = pdf.startPage(pageInfo)
-            val canvas = page.canvas
-            canvas.drawText(docName, margin.toFloat(), 58f, titlePaint)
-            canvas.drawText("Holder: $holderName   |   ID: $docNumber", margin.toFloat(), 80f, subPaint)
-            var yPos = 120f
-            ocrText.lines().take(42).forEach { line ->
-                canvas.drawText(line.take(92), margin.toFloat(), yPos, subPaint)
-                yPos += 16f
+            val titlePaint = Paint().apply {
+                color = Color.parseColor("#B71C1C")
+                textSize = 18f
+                isFakeBoldText = true
+                isAntiAlias = true
             }
-            pdf.finishPage(page)
-        } else {
-            imagePaths.forEachIndexed { idx, (label, path) ->
-                val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, idx + 1).create()
-                val page = pdf.startPage(pageInfo)
-                val canvas = page.canvas
-                canvas.drawText(docName, margin.toFloat(), 48f, titlePaint)
-                canvas.drawText("$label • Holder: $holderName • ID: $docNumber", margin.toFloat(), 66f, subPaint)
-
-                val bmp = loadBitmapFromFile(path, maxDimension = 1800)
-                if (bmp != null) {
-                    val availW = pageWidth - margin * 2
-                    val availH = pageHeight - 130
-                    val scale = min(availW.toFloat() / bmp.width, availH.toFloat() / bmp.height)
-                    val drawW = (bmp.width * scale).toInt()
-                    val drawH = (bmp.height * scale).toInt()
-                    val left = (pageWidth - drawW) / 2
-                    val top = 88
-                    canvas.drawBitmap(bmp, null, Rect(left, top, left + drawW, top + drawH), Paint(Paint.FILTER_BITMAP_FLAG))
-                    bmp.recycle()
-                }
-                pdf.finishPage(page)
+            val subPaint = Paint().apply {
+                color = Color.parseColor("#424242")
+                textSize = 11f
+                isAntiAlias = true
             }
 
-            if (ocrText.isNotBlank()) {
-                val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, imagePaths.size + 1).create()
+            val imagePaths = listOfNotNull(
+                frontPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let { "Front Side" to it },
+                backPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let { "Back Side" to it }
+            )
+
+            if (imagePaths.isEmpty()) {
+                val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, 1).create()
                 val page = pdf.startPage(pageInfo)
                 val canvas = page.canvas
-                canvas.drawText("$docName — Extracted Text", margin.toFloat(), 48f, titlePaint)
-                var yPos = 78f
-                ocrText.lines().take(44).forEach { line ->
+                canvas.drawText(docName.take(60), margin.toFloat(), 58f, titlePaint)
+                canvas.drawText("Holder: ${holderName.take(36)}   |   ID: ${docNumber.take(32)}", margin.toFloat(), 80f, subPaint)
+                var yPos = 120f
+                ocrText.lines().take(42).forEach { line ->
                     canvas.drawText(line.take(92), margin.toFloat(), yPos, subPaint)
                     yPos += 16f
                 }
                 pdf.finishPage(page)
-            }
-        }
+            } else {
+                imagePaths.forEachIndexed { idx, (label, path) ->
+                    val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, idx + 1).create()
+                    val page = pdf.startPage(pageInfo)
+                    val canvas = page.canvas
+                    canvas.drawText(docName.take(60), margin.toFloat(), 48f, titlePaint)
+                    canvas.drawText("$label • Holder: ${holderName.take(32)} • ID: ${docNumber.take(28)}", margin.toFloat(), 66f, subPaint)
 
-        outputFile.parentFile?.mkdirs()
-        FileOutputStream(outputFile).use { fos -> pdf.writeTo(fos) }
-        pdf.close()
-        outputFile
+                    val bmp = loadBitmapFromFile(path, maxDimension = 1400)
+                    if (bmp != null) {
+                        try {
+                            if (!bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                                val availW = pageWidth - margin * 2
+                                val availH = pageHeight - 130
+                                val scale = min(availW.toFloat() / bmp.width, availH.toFloat() / bmp.height)
+                                val drawW = max(1, (bmp.width * scale).toInt())
+                                val drawH = max(1, (bmp.height * scale).toInt())
+                                val left = (pageWidth - drawW) / 2
+                                val top = 88
+                                canvas.drawBitmap(bmp, null, Rect(left, top, left + drawW, top + drawH), Paint(Paint.FILTER_BITMAP_FLAG))
+                            }
+                        } finally {
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                    }
+                    pdf.finishPage(page)
+                }
+
+                if (ocrText.isNotBlank()) {
+                    val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, imagePaths.size + 1).create()
+                    val page = pdf.startPage(pageInfo)
+                    val canvas = page.canvas
+                    canvas.drawText("${docName.take(48)} — Extracted Text", margin.toFloat(), 48f, titlePaint)
+                    var yPos = 78f
+                    ocrText.lines().take(44).forEach { line ->
+                        canvas.drawText(line.take(92), margin.toFloat(), yPos, subPaint)
+                        yPos += 16f
+                    }
+                    pdf.finishPage(page)
+                }
+            }
+
+            outputFile.parentFile?.mkdirs()
+            FileOutputStream(outputFile).use { fos -> pdf.writeTo(fos) }
+            outputFile
+        } finally {
+            runCatching { pdf.close() }
+        }
     }
 }
